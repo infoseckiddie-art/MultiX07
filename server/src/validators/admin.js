@@ -49,7 +49,6 @@ export const planBodySchema = z
     period: z.string().trim().max(50).optional().default('month'),
     features: z.array(z.string().trim().min(1).max(200)).max(30).optional().default([]),
     maxAccounts: z.coerce.number().int().min(0).optional().default(3),
-    maxDevices: z.coerce.number().int().min(0).optional().default(1),
     isFeatured: z.boolean().optional().default(false),
     badgeText: z.string().trim().max(50).optional().default(''),
     buttonText: z.string().trim().max(50).optional().default('Choose plan'),

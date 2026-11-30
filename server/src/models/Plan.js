@@ -10,7 +10,6 @@ const planSchema = new mongoose.Schema(
     period: { type: String, default: 'month' },
     features: { type: [String], default: [] },
     maxAccounts: { type: Number, default: 3 },
-    maxDevices: { type: Number, default: 1 },
     isFeatured: { type: Boolean, default: false },
     badgeText: { type: String, default: '' },
     buttonText: { type: String, default: 'Choose plan' },

@@ -183,7 +183,7 @@ export async function createInviteCode(req, res) {
   const invite = await InviteCode.create({
     code,
     planSlug: plan.slug,
-    maxDevices: req.body.maxDevices ?? plan.maxDevices,
+    maxDevices: req.body.maxDevices ?? 1,
     durationDays: req.body.durationDays ?? 30,
     expiresAt: req.body.expiresAt ? new Date(req.body.expiresAt) : null,
     createdBy: req.user._id,

@@ -17,7 +17,6 @@ const emptyPlan = {
   period: 'month',
   features: '',
   maxAccounts: 3,
-  maxDevices: 1,
   isFeatured: false,
   badgeText: '',
   buttonText: 'Choose plan',
@@ -125,7 +124,6 @@ export function AdminPlans() {
         .map((line) => line.trim())
         .filter(Boolean),
       maxAccounts: Number.isFinite(Number(form.maxAccounts)) ? Number(form.maxAccounts) : 0,
-      maxDevices: Number.isFinite(Number(form.maxDevices)) ? Number(form.maxDevices) : 0,
       isFeatured: Boolean(form.isFeatured),
       badgeText: String(form.badgeText || '').trim(),
       buttonText: String(form.buttonText || 'Choose plan').trim(),
@@ -221,7 +219,6 @@ export function AdminPlans() {
           <Input label="Currency" error={fieldErrors.currency} value={form.currency} onChange={(e) => setForm({ ...form, currency: e.target.value })} />
           <Input label="Period" error={fieldErrors.period} value={form.period} onChange={(e) => setForm({ ...form, period: e.target.value })} />
           <Input label="Max accounts (0 = unlimited)" type="number" min="0" error={fieldErrors.maxAccounts} value={form.maxAccounts} onChange={(e) => setForm({ ...form, maxAccounts: e.target.value })} />
-          <Input label="Max devices" type="number" min="0" error={fieldErrors.maxDevices} value={form.maxDevices} onChange={(e) => setForm({ ...form, maxDevices: e.target.value })} />
           <Input label="Badge text" error={fieldErrors.badgeText} value={form.badgeText} onChange={(e) => setForm({ ...form, badgeText: e.target.value })} />
           <Input label="Button text" error={fieldErrors.buttonText} value={form.buttonText} onChange={(e) => setForm({ ...form, buttonText: e.target.value })} />
           <Select label="Button variant" error={fieldErrors.buttonVariant} value={form.buttonVariant} onChange={(e) => setForm({ ...form, buttonVariant: e.target.value })}>
