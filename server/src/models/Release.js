@@ -1,20 +1,40 @@
 import mongoose from 'mongoose';
 
+const semverRegex = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
 const releaseSchema = new mongoose.Schema(
   {
-    version: { type: String, required: true, unique: true, trim: true },
+    version: { type: String, required: true, trim: true },
+    platform: { type: String, enum: ['windows', 'macos', 'linux'], default: 'windows', index: true },
+    installerType: { type: String, enum: ['msi', 'exe'], required: true },
+    storageType: { type: String, enum: ['local', 'external'], required: true },
+    storageKey: { type: String, default: '', trim: true },
+    externalUrl: { type: String, default: '', trim: true },
+    downloadFileName: { type: String, default: '', trim: true },
+    fileSize: { type: Number, default: 0, min: 0 },
+    sha256: { type: String, default: '', trim: true, lowercase: true },
+    changelog: { type: String, default: '' },
     title: { type: String, default: '', trim: true },
     summary: { type: String, default: '', trim: true },
     notesMarkdown: { type: String, default: '' },
-    releasedAt: { type: Date, default: Date.now, index: true },
+    status: { type: String, enum: ['draft', 'published', 'archived'], default: 'draft', index: true },
     isLatest: { type: Boolean, default: false, index: true },
-    downloadAvailable: { type: Boolean, default: false },
-    downloadUrl: { type: String, default: '' },
-    downloadInterestCount: { type: Number, default: 0 },
-    notifyEnabled: { type: Boolean, default: true },
+    isMandatory: { type: Boolean, default: false },
+    minSupportedVersion: { type: String, default: '', trim: true },
+    downloadCount: { type: Number, default: 0, min: 0 },
+    publishedAt: { type: Date, default: null },
+    createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   },
   { timestamps: true }
 );
+
+releaseSchema.index({ version: 1, platform: 1 }, { unique: true });
+releaseSchema.index({ platform: 1, isLatest: 1 });
+releaseSchema.index({ platform: 1, status: 1, isLatest: -1, createdAt: -1 });
+
+releaseSchema.path('version').validate((value) => semverRegex.test(value), 'Invalid SemVer version');
+releaseSchema.path('sha256').validate((value) => value === '' || /^[a-f0-9]{64}$/.test(value), 'Invalid SHA-256');
 
 export const Release = mongoose.model('Release', releaseSchema);
 export default Release;

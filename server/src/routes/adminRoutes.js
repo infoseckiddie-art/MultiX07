@@ -27,6 +27,8 @@ import {
   createRelease,
   updateRelease,
   deleteRelease,
+  setLatestRelease,
+  downloadReleaseAdmin,
   releaseNotifications,
   downloadStats,
   listAuditLogs,
@@ -68,8 +70,18 @@ import { loginBodySchema } from '../validators/auth.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { adminLoginLimiter } from '../middlewares/rateLimit.js';
 import { z } from 'zod';
+import { releaseUpload } from '../utils/releaseStorage.js';
+import { badRequest } from '../utils/AppError.js';
 
 const router = Router();
+
+function releaseUploadMiddleware(req, res, next) {
+  releaseUpload.single('installer')(req, res, (error) => {
+    if (!error) return next();
+    if (error.code === 'LIMIT_FILE_SIZE') return next(badRequest('Installer file exceeds maximum size'));
+    return next(error);
+  });
+}
 
 router.post('/auth/login', adminLoginLimiter, validate({ body: loginBodySchema }), asyncHandler(adminLogin));
 router.post('/auth/refresh', asyncHandler(adminRefresh));
@@ -105,8 +117,10 @@ router.delete('/feedbacks/:id', validate({ params: idParamsSchema }), asyncHandl
 router.get('/accounts', validate({ query: pageQuerySchema }), asyncHandler(listAccounts));
 
 router.get('/releases', asyncHandler(listReleases));
-router.post('/releases', validate({ body: releaseBodySchema }), asyncHandler(createRelease));
-router.patch('/releases/:id', validate({ params: idParamsSchema, body: releaseUpdateSchema }), asyncHandler(updateRelease));
+router.post('/releases', releaseUploadMiddleware, validate({ body: releaseBodySchema }), asyncHandler(createRelease));
+router.patch('/releases/:id', releaseUploadMiddleware, validate({ params: idParamsSchema, body: releaseUpdateSchema }), asyncHandler(updateRelease));
+router.post('/releases/:id/set-latest', validate({ params: idParamsSchema }), asyncHandler(setLatestRelease));
+router.get('/releases/:id/download', validate({ params: idParamsSchema }), asyncHandler(downloadReleaseAdmin));
 router.delete('/releases/:id', validate({ params: idParamsSchema }), asyncHandler(deleteRelease));
 router.get('/releases/:id/notifications', validate({ params: idParamsSchema, query: pageQuerySchema }), asyncHandler(releaseNotifications));
 

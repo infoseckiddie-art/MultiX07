@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
 import {
   ArrowRight,
-  Check,
+  Download,  Check,
   Chrome,
   CircleDollarSign,
   Gauge,
@@ -245,11 +245,9 @@ export function Landing() {
                   </div>
                 </div>
               </div>
-              <div className="mt-10 grid gap-4 sm:grid-cols-3">
+              <div className="mt-10 grid gap-4 sm:grid-cols-1">
                 {[
                   { icon: Monitor, label: 'Windows 10 / 11', detail: 'Optimised desktop client' },
-                  { icon: Layers, label: 'Unlimited profiles', detail: 'On the Pro plan' },
-                  { icon: ShieldCheck, label: 'Session isolation', detail: 'Separate cookies & cache' },
                 ].map((item) => {
                   const Icon = item.icon;
                   return (
@@ -644,6 +642,11 @@ export function Landing() {
                   </Badge>
                 </div>
                 <div className="mt-6 flex flex-wrap gap-2">
+                  {latest?.downloadUrl ? (
+                    <a href={latest.downloadUrl} className="btn-primary">
+                      <Download className="h-4 w-4" /> Download for Windows
+                    </a>
+                  ) : null}
                   <Link to="/releases" className="btn-outline">
                     Release notes
                   </Link>

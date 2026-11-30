@@ -2,6 +2,8 @@ import { Plan } from '../models/Plan.js';
 import { AdPromo } from '../models/AdPromo.js';
 import { Release } from '../models/Release.js';
 import { ReleaseNotification } from '../models/ReleaseNotification.js';
+import * as releaseStorage from '../utils/releaseStorage.js';
+import { streamReleaseDownload } from '../utils/releaseDownload.js';
 import { Feedback } from '../models/Feedback.js';
 import { badRequest, notFound } from '../utils/AppError.js';
 import { ok, created } from '../utils/response.js';
@@ -26,16 +28,62 @@ export async function listAds(_req, res) {
 }
 
 export async function listReleases(_req, res) {
-  const releases = await Release.find().sort({ releasedAt: -1 }).lean();
-  return ok(res, releases);
+  const releases = await Release.find({ status: 'published' }).sort({ isLatest: -1, createdAt: -1 }).lean();
+  return ok(res, releases.map(({ storageKey: _storageKey, ...rest }) => rest));
 }
 
-export async function latestRelease(_req, res) {
-  const release =
-    (await Release.findOne({ isLatest: true }).sort({ releasedAt: -1 })) ||
-    (await Release.findOne().sort({ releasedAt: -1 }));
+export async function latestRelease(req, res) {
+  const platform = req.query.platform || 'windows';
+  const release = await Release.findOne({ platform, status: 'published', isLatest: true }).sort({ createdAt: -1 }).lean();
   if (!release) throw notFound('No releases published yet');
-  return ok(res, release);
+  const { storageKey: _storageKey, ...rest } = release;
+  return ok(res, {
+    ...rest,
+    downloadUrl: `/api/v1/releases/latest/download?platform=${encodeURIComponent(platform)}`,
+  });
+}
+
+export async function downloadLatestRelease(req, res) {
+  const platform = req.query.platform || 'windows';
+  const release = await Release.findOne({ platform, status: 'published', isLatest: true });
+  if (!release) throw notFound('No releases published yet');
+  await Release.findByIdAndUpdate(release._id, { $inc: { downloadCount: 1 } });
+  const result = await streamReleaseDownload(res, release, false);
+  if (result.redirect) return res.redirect(302, result.redirect);
+}
+
+export async function downloadRelease(req, res) {
+  const release = await Release.findById(req.params.id);
+  if (!release || release.status !== 'published') throw notFound('Release not found');
+  await Release.findByIdAndUpdate(release._id, { $inc: { downloadCount: 1 } });
+  const result = await streamReleaseDownload(res, release, false);
+  if (result.redirect) return res.redirect(302, result.redirect);
+}
+
+export async function checkReleaseUpdate(req, res) {
+  const platform = req.query.platform || 'windows';
+  const currentVersion = String(req.query.currentVersion || '').trim();
+  if (!releaseStorage.isSemver(currentVersion)) throw badRequest('Invalid currentVersion');
+  const latest = await Release.findOne({ platform, status: 'published', isLatest: true }).lean();
+  if (!latest) throw notFound('No releases published yet');
+  const updateAvailable = releaseStorage.compareSemver(currentVersion, latest.version) < 0;
+  const mandatory =
+    Boolean(latest.isMandatory) ||
+    (latest.minSupportedVersion ? releaseStorage.compareSemver(currentVersion, latest.minSupportedVersion) < 0 : false);
+  return ok(res, {
+    updateAvailable,
+    currentVersion,
+    latestVersion: latest.version,
+    installerType: latest.installerType,
+    isMandatory: mandatory,
+    minSupportedVersion: latest.minSupportedVersion || null,
+    downloadUrl: updateAvailable ? `/api/v1/releases/latest/download?platform=${encodeURIComponent(platform)}` : null,
+    downloadFileName: latest.downloadFileName,
+    fileSize: latest.fileSize,
+    sha256: latest.sha256,
+    changelog: latest.changelog,
+    publishedAt: latest.publishedAt,
+  });
 }
 
 export async function notifyRelease(req, res) {

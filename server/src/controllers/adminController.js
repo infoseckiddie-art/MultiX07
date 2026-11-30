@@ -6,6 +6,10 @@ import { Feedback } from '../models/Feedback.js';
 import { ConnectedAccount } from '../models/ConnectedAccount.js';
 import { Release } from '../models/Release.js';
 import { ReleaseNotification } from '../models/ReleaseNotification.js';
+import * as releaseStorage from '../utils/releaseStorage.js';
+import { streamReleaseDownload } from '../utils/releaseDownload.js';
+import path from 'node:path';
+import fs from 'node:fs';
 import { AuthSession } from '../models/AuthSession.js';
 import { AuditLog } from '../models/AuditLog.js';
 import { loginUser, refreshSession, logoutSession } from '../services/authService.js';
@@ -299,37 +303,191 @@ export async function listAccounts(req, res) {
 }
 
 export async function listReleases(_req, res) {
-  return ok(res, await Release.find().sort({ releasedAt: -1 }).lean());
+  const releases = await Release.find().sort({ isLatest: -1, createdAt: -1 }).lean();
+  const enriched = releases.map((release) => {
+    let fileExists = null;
+    if (release.storageType === 'local') {
+      fileExists = releaseStorage.fileExists(release.storageKey);
+    }
+    return { ...release, fileExists };
+  });
+  return ok(res, enriched);
 }
 
-async function syncLatest(id) {
-  await Release.updateMany({ _id: { $ne: id } }, { $set: { isLatest: false } });
+async function syncLatest(id, platform) {
+  await Release.updateMany({ _id: { $ne: id }, platform }, { $set: { isLatest: false } });
 }
 
 export async function createRelease(req, res) {
-  const release = await Release.create(req.body);
-  if (release.isLatest) await syncLatest(release._id);
+  req.setTimeout(10 * 60 * 1000);
+  const isMultipart = Boolean(req.file);
+  let payload = { ...req.body };
+  let storageType = payload.storageType;
+  let storageKey = '';
+  let fileSize = payload.fileSize || 0;
+  let sha256 = payload.sha256 || '';
+
+  if (isMultipart) {
+    const file = req.file;
+    const installerType = payload.installerType || path.extname(file.originalname).toLowerCase().slice(1);
+    if (!['msi', 'exe'].includes(installerType)) {
+      await releaseStorage.deleteLocalReleaseFile(path.basename(file.path));
+      throw badRequest('Invalid installer type');
+    }
+    const validMagic = await releaseStorage.verifyInstallerMagicBytes(file.path, installerType);
+    if (!validMagic) {
+      await releaseStorage.deleteLocalReleaseFile(path.basename(file.path));
+      throw badRequest('Installer magic byte verification failed');
+    }
+    const duplicate = await Release.findOne({ version: payload.version, platform: payload.platform || 'windows' });
+    if (duplicate) {
+      await releaseStorage.deleteLocalReleaseFile(path.basename(file.path));
+      throw conflict('Version already exists for this platform');
+    }
+    fileSize = file.size;
+    sha256 = await releaseStorage.computeFileSha256(file.path);
+    const safeKey = releaseStorage.generateSafeStorageKey(payload.version, `.${installerType}`);
+    const newPath = releaseStorage.resolveSafeReleasePath(safeKey);
+    await fs.promises.rename(file.path, newPath);
+    storageKey = safeKey;
+    storageType = 'local';
+    payload.installerType = installerType;
+    payload.downloadFileName = payload.downloadFileName || `MultiX-Setup-${payload.version}.${installerType}`;
+  } else {
+    if (!storageType) storageType = payload.externalUrl ? 'external' : 'local';
+    if (storageType === 'external') {
+      if (!payload.externalUrl) throw badRequest('External URL is required');
+    } else {
+      throw badRequest('Local storage requires a file upload');
+    }
+    const duplicate = await Release.findOne({ version: payload.version, platform: payload.platform || 'windows' });
+    if (duplicate) throw conflict('Version already exists for this platform');
+    if (!payload.installerType) throw badRequest('Installer type is required');
+  }
+
+  const status = payload.publishNow ? 'published' : payload.status || 'draft';
+  const isLatest = Boolean(payload.setAsLatest || payload.isLatest);
+  const release = await Release.create({
+    version: payload.version,
+    platform: payload.platform || 'windows',
+    installerType: payload.installerType,
+    storageType,
+    storageKey,
+    externalUrl: payload.externalUrl || '',
+    downloadFileName: payload.downloadFileName || `MultiX-Setup-${payload.version}.${payload.installerType}`,
+    fileSize,
+    sha256,
+    changelog: payload.changelog || '',
+    title: payload.title || '',
+    summary: payload.summary || '',
+    notesMarkdown: payload.notesMarkdown || '',
+    releasedAt: payload.releasedAt ? new Date(payload.releasedAt) : new Date(),
+    status,
+    isLatest: false,
+    isMandatory: Boolean(payload.isMandatory),
+    minSupportedVersion: payload.minSupportedVersion || '',
+    createdBy: req.user?._id || null,
+    updatedBy: req.user?._id || null,
+  });
+
+  if (isLatest && status === 'published') {
+    await syncLatest(release._id, release.platform);
+    release.isLatest = true;
+    release.publishedAt = new Date();
+    await release.save();
+  }
+
   await audit(req, { action: 'admin.release_create', targetType: 'release', targetId: release._id });
   return created(res, release);
 }
 
 export async function updateRelease(req, res) {
-  const release = await Release.findByIdAndUpdate(req.params.id, req.body, {
-    new: true,
-    runValidators: true,
-  });
+  const release = await Release.findById(req.params.id);
   if (!release) throw notFound('Release not found');
-  if (release.isLatest) await syncLatest(release._id);
+
+  if (req.file) {
+    req.setTimeout(10 * 60 * 1000);
+    const installerType = req.body.installerType || release.installerType;
+    const validMagic = await releaseStorage.verifyInstallerMagicBytes(req.file.path, installerType);
+    if (!validMagic) {
+      await releaseStorage.deleteLocalReleaseFile(path.basename(req.file.path));
+      throw badRequest('Installer magic byte verification failed');
+    }
+    const fileSize = req.file.size;
+    const sha256 = await releaseStorage.computeFileSha256(req.file.path);
+    const safeKey = releaseStorage.generateSafeStorageKey(release.version, `.${installerType}`);
+    const newPath = releaseStorage.resolveSafeReleasePath(safeKey);
+    await fs.promises.rename(req.file.path, newPath);
+    if (release.storageType === 'local' && release.storageKey) {
+      await releaseStorage.deleteLocalReleaseFile(release.storageKey);
+    }
+    release.storageType = 'local';
+    release.storageKey = safeKey;
+    release.installerType = installerType;
+    release.fileSize = fileSize;
+    release.sha256 = sha256;
+  }
+
+  const fields = ['version', 'platform', 'installerType', 'storageType', 'externalUrl', 'downloadFileName', 'fileSize', 'sha256', 'changelog', 'title', 'summary', 'notesMarkdown', 'status', 'isMandatory', 'minSupportedVersion'];
+  for (const key of fields) {
+    if (req.body[key] !== undefined) release[key] = req.body[key];
+  }
+  if (req.body.releasedAt) release.releasedAt = new Date(req.body.releasedAt);
+  if (req.body.isLatest === true || req.body.setAsLatest === true) {
+    await syncLatest(release._id, release.platform);
+    release.isLatest = true;
+    if (release.status !== 'published') release.status = 'published';
+    release.publishedAt = new Date();
+  }
+  if (req.body.status === 'published' && release.isLatest) {
+    release.publishedAt = release.publishedAt || new Date();
+  }
+  release.updatedBy = req.user?._id || release.updatedBy;
+  await release.save();
+
+  if (req.body.isLatest === false) {
+    // keep intact
+  }
+
   await audit(req, { action: 'admin.release_update', targetType: 'release', targetId: release._id });
   return ok(res, release);
 }
 
-export async function deleteRelease(req, res) {
-  const release = await Release.findByIdAndDelete(req.params.id);
+export async function setLatestRelease(req, res) {
+  const release = await Release.findById(req.params.id);
   if (!release) throw notFound('Release not found');
+  if (release.storageType === 'local') {
+    if (!releaseStorage.fileExists(release.storageKey)) throw badRequest('Installer file missing on disk');
+  }
+  if (release.status === 'draft') release.status = 'published';
+  await syncLatest(release._id, release.platform);
+  release.isLatest = true;
+  release.publishedAt = new Date();
+  await release.save();
+  await audit(req, { action: 'admin.release_set_latest', targetType: 'release', targetId: release._id });
+  return ok(res, release);
+}
+
+export async function deleteRelease(req, res) {
+  const release = await Release.findById(req.params.id);
+  if (!release) throw notFound('Release not found');
+  if (release.isLatest && req.query.force !== 'true') {
+    throw badRequest('Cannot delete the active latest release unless force=true');
+  }
+  if (release.storageType === 'local' && release.storageKey) {
+    await releaseStorage.deleteLocalReleaseFile(release.storageKey);
+  }
   await ReleaseNotification.deleteMany({ release: release._id });
+  await release.deleteOne();
   await audit(req, { action: 'admin.release_delete', targetType: 'release', targetId: release._id });
   return ok(res, { deleted: true });
+}
+
+export async function downloadReleaseAdmin(req, res) {
+  const release = await Release.findById(req.params.id);
+  if (!release) throw notFound('Release not found');
+  const result = await streamReleaseDownload(res, release, true);
+  if (result.redirect) return res.redirect(302, result.redirect);
 }
 
 export async function releaseNotifications(req, res) {

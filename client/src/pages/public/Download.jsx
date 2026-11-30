@@ -5,7 +5,7 @@ import { publicApi } from '../../api/public.js';
 import { getErrorMessage } from '../../api/client.js';
 import { useToast } from '../../context/ToastContext.jsx';
 import { Badge, Button, Card, Input, PageHeader, Skeleton } from '../../components/ui.jsx';
-import { formatDate } from '../../utils/format.js';
+import { formatDate, formatBytes } from '../../utils/format.js';
 import { renderMarkdown } from '../../utils/markdown.js';
 
 export function DownloadPage() {
@@ -59,18 +59,18 @@ export function DownloadPage() {
               {release.title || `MultiX ${release.version}`}
             </h2>
             <p className="mt-1 text-sm text-muted">
-              Released {formatDate(release.releasedAt)} · {release.downloadInterestCount || 0} people
-              waiting
+              Released {formatDate(release.releasedAt)} · {formatBytes(release.fileSize || 0)}
             </p>
+            {release.sha256 ? <p className="mt-2 break-all font-mono text-xs text-muted">SHA-256: {release.sha256}</p> : null}
             <div
               className="prose-mx mt-5 max-w-none"
               dangerouslySetInnerHTML={{ __html: renderMarkdown(release.notesMarkdown) }}
             />
 
             <div className="mt-6 flex flex-wrap gap-2">
-              {release.downloadAvailable && release.downloadUrl ? (
-                <a href={release.downloadUrl} target="_blank" rel="noreferrer" className="btn-primary">
-                  <Download className="h-4 w-4" /> Download for Windows
+              {release.downloadUrl ? (
+                <a href={release.downloadUrl} className="btn-primary">
+                  <Download className="h-4 w-4" /> Download for Windows ({release.installerType?.toUpperCase()})
                 </a>
               ) : (
                 <Button variant="outline" loading={interest.isPending} onClick={() => interest.mutate()}>

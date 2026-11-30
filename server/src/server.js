@@ -5,6 +5,15 @@ import { createApp } from './app.js';
 
 async function start() {
   await connectDb();
+  try {
+    const { Release } = await import('./models/Release.js');
+    await Release.updateMany(
+      { storageType: { $exists: false } },
+      { $set: { storageType: 'external', installerType: 'msi', platform: 'windows', status: 'published' } }
+    );
+  } catch {
+    // ignore migration errors
+  }
   const app = createApp();
   const server = app.listen(env.PORT, () => {
     logger.info({ port: env.PORT, env: env.NODE_ENV }, 'MultiX API listening');

@@ -1,31 +1,57 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, Download, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Bell, Download, Pencil, Plus, Trash2, Upload } from 'lucide-react';
 import { adminApi } from '../../api/admin.js';
 import { getErrorMessage } from '../../api/client.js';
 import { useToast } from '../../context/ToastContext.jsx';
 import { Badge, Button, Card, Input, PageHeader, Skeleton, Textarea } from '../../components/ui.jsx';
 import { ConfirmDialog, Modal } from '../../components/Modal.jsx';
-import { formatDate, formatDateTime } from '../../utils/format.js';
-
-function toLocalInput(value) {
-  if (!value) return '';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '';
-  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-}
+import { formatDate, formatDateTime, formatBytes } from '../../utils/format.js';
 
 const empty = {
   version: '',
+  platform: 'windows',
+  installerType: 'msi',
+  sourceMode: 'local',
+  externalUrl: '',
+  downloadFileName: '',
+  fileSize: '',
+  sha256: '',
+  changelog: '',
   title: '',
   summary: '',
   notesMarkdown: '',
   releasedAt: '',
+  status: 'draft',
   isLatest: false,
-  downloadAvailable: false,
-  downloadUrl: '',
-  notifyEnabled: true,
+  isMandatory: false,
+  minSupportedVersion: '',
+  setAsLatest: false,
 };
+
+function toForm(release) {
+  return {
+    ...empty,
+    version: release.version || '',
+    platform: release.platform || 'windows',
+    installerType: release.installerType || 'msi',
+    sourceMode: release.storageType || 'external',
+    externalUrl: release.externalUrl || '',
+    downloadFileName: release.downloadFileName || '',
+    fileSize: release.fileSize || '',
+    sha256: release.sha256 || '',
+    changelog: release.changelog || '',
+    title: release.title || '',
+    summary: release.summary || '',
+    notesMarkdown: release.notesMarkdown || '',
+    releasedAt: release.releasedAt ? new Date(release.releasedAt).toISOString().slice(0, 16) : '',
+    status: release.status || 'draft',
+    isLatest: Boolean(release.isLatest),
+    isMandatory: Boolean(release.isMandatory),
+    minSupportedVersion: release.minSupportedVersion || '',
+    setAsLatest: false,
+  };
+}
 
 export function AdminReleases() {
   const toast = useToast();
@@ -33,8 +59,11 @@ export function AdminReleases() {
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(empty);
+  const [file, setFile] = useState(null);
   const [confirm, setConfirm] = useState(null);
   const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState({});
+  const [progress, setProgress] = useState(0);
   const [notifyFor, setNotifyFor] = useState(null);
 
   const releasesQuery = useQuery({
@@ -47,73 +76,121 @@ export function AdminReleases() {
     enabled: Boolean(notifyFor),
   });
 
+  const invalidate = () => {
+    queryClient.invalidateQueries({ queryKey: ['admin', 'releases'] });
+    queryClient.invalidateQueries({ queryKey: ['releases'] });
+    queryClient.invalidateQueries({ queryKey: ['releases', 'latest'] });
+  };
+
   const save = useMutation({
-    mutationFn: (payload) =>
-      editing ? adminApi.updateRelease(editing._id, payload) : adminApi.createRelease(payload),
+    mutationFn: async (payload) => {
+      const isUpload = payload.sourceMode === 'local' && file;
+       if (isUpload) {
+         const fd = new FormData();
+         Object.entries(payload).forEach(([key, value]) => {
+           if (value !== undefined && value !== null && key !== 'sourceMode') fd.append(key, value);
+         });
+         if (file instanceof File) fd.append('installer', file);
+         fd.append('storageType', 'local');
+        const config = { onUploadProgress: (e) => setProgress(Math.round((e.loaded * 100) / (e.total || 1))) };
+        return editing
+          ? adminApi.updateRelease(editing._id, fd, config)
+          : adminApi.createRelease(fd, config);
+      }
+      const jsonPayload = { ...payload, storageType: 'external' };
+      delete jsonPayload.sourceMode;
+      return editing
+        ? adminApi.updateRelease(editing._id, jsonPayload)
+        : adminApi.createRelease(jsonPayload);
+    },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['admin', 'releases'] });
-      queryClient.invalidateQueries({ queryKey: ['public', 'releases'] });
-      queryClient.invalidateQueries({ queryKey: ['public', 'latest-release'] });
-      queryClient.invalidateQueries({ queryKey: ['admin', 'stats'] });
+      invalidate();
       toast.success(editing ? 'Release updated' : 'Release created');
       setOpen(false);
       setEditing(null);
       setForm(empty);
+      setFile(null);
+      setProgress(0);
     },
-    onError: (requestError) => setError(getErrorMessage(requestError, 'Could not save the release')),
+    onError: (requestError) => {
+      const details = requestError?.response?.data?.error?.details;
+      const nextFieldErrors = {};
+      const unmatched = [];
+      if (Array.isArray(details)) {
+        details.forEach((d) => {
+          const field = d?.field || d?.path;
+          if (field && field in empty) nextFieldErrors[field] = d.message;
+          else if (field) unmatched.push(`${field}: ${d.message}`);
+          else unmatched.push(d.message);
+        });
+      }
+      setFieldErrors(nextFieldErrors);
+      if (unmatched.length) setError(unmatched.join('; '));
+      else if (!Object.keys(nextFieldErrors).length) setError(getErrorMessage(requestError, 'Could not save the release'));
+      else setError('');
+    },
   });
 
   const remove = useMutation({
     mutationFn: (id) => adminApi.deleteRelease(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['admin', 'releases'] });
-      queryClient.invalidateQueries({ queryKey: ['public', 'releases'] });
+      invalidate();
       toast.success('Release deleted');
       setConfirm(null);
     },
     onError: (requestError) => toast.error(getErrorMessage(requestError, 'Could not delete the release')),
   });
 
+  const setLatest = useMutation({
+    mutationFn: (id) => adminApi.setLatestRelease(id),
+    onSuccess: () => {
+      invalidate();
+      toast.success('Latest release updated');
+    },
+    onError: (requestError) => toast.error(getErrorMessage(requestError, 'Could not update latest release')),
+  });
+
   const openCreate = () => {
     setEditing(null);
     setForm(empty);
+    setFile(null);
     setError('');
+    setFieldErrors({});
+    setProgress(0);
     setOpen(true);
   };
 
   const openEdit = (release) => {
     setEditing(release);
-    setForm({
-      version: release.version,
-      title: release.title || '',
-      summary: release.summary || '',
-      notesMarkdown: release.notesMarkdown || '',
-      releasedAt: toLocalInput(release.releasedAt),
-      isLatest: release.isLatest,
-      downloadAvailable: release.downloadAvailable,
-      downloadUrl: release.downloadUrl || '',
-      notifyEnabled: release.notifyEnabled,
-    });
+    setForm(toForm(release));
+    setFile(null);
     setError('');
+    setFieldErrors({});
+    setProgress(0);
     setOpen(true);
   };
 
   const submit = (event) => {
     event.preventDefault();
     setError('');
-    if (!form.version.trim()) {
-      setError('Version is required');
-      return;
-    }
     const payload = {
       version: form.version.trim(),
+      platform: form.platform,
+      installerType: form.installerType,
+      sourceMode: form.sourceMode,
+      externalUrl: form.externalUrl.trim(),
+      downloadFileName: form.downloadFileName.trim(),
+      fileSize: form.fileSize === '' ? 0 : Number(form.fileSize),
+      sha256: form.sha256.trim(),
+      changelog: form.changelog,
       title: form.title,
       summary: form.summary,
       notesMarkdown: form.notesMarkdown,
-      isLatest: form.isLatest,
-      downloadAvailable: form.downloadAvailable,
-      downloadUrl: form.downloadUrl,
-      notifyEnabled: form.notifyEnabled,
+      status: form.status,
+      isLatest: Boolean(form.isLatest || form.setAsLatest),
+      isMandatory: Boolean(form.isMandatory),
+      minSupportedVersion: form.minSupportedVersion.trim(),
+      setAsLatest: Boolean(form.setAsLatest),
     };
     if (form.releasedAt) payload.releasedAt = new Date(form.releasedAt).toISOString();
     save.mutate(payload);
@@ -126,7 +203,7 @@ export function AdminReleases() {
       <PageHeader
         eyebrow="Product"
         title="Releases"
-        description="Publish release notes, mark the latest build and manage notify-me interest."
+        description="Manage Windows installers, external download URLs, publish, rollback and release notes."
         actions={
           <Button onClick={openCreate}>
             <Plus className="h-4 w-4" /> New release
@@ -148,19 +225,32 @@ export function AdminReleases() {
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge tone="accent">v{release.version}</Badge>
                     {release.isLatest ? <Badge tone="success">Latest</Badge> : null}
-                    <Badge tone={release.downloadAvailable ? 'success' : 'warning'}>
-                      {release.downloadAvailable ? 'Download available' : 'Notify only'}
+                    <Badge tone={release.status === 'published' ? 'success' : release.status === 'draft' ? 'warning' : 'default'}>
+                      {release.status}
                     </Badge>
+                    <Badge tone="default">{release.storageType === 'local' ? 'Local Disk' : 'External URL'}</Badge>
+                    <Badge tone="default">{String(release.installerType).toUpperCase()}</Badge>
                   </div>
                   <h2 className="mt-2 text-lg font-semibold text-ink">{release.title || `MultiX ${release.version}`}</h2>
                   <p className="text-xs text-muted">
-                    {formatDate(release.releasedAt)} · {release.downloadInterestCount || 0} interested
+                    {formatDate(release.releasedAt)} · {formatBytes(release.fileSize || 0)} · {release.downloadCount || 0} downloads
                   </p>
-                  {release.summary ? <p className="mt-2 text-sm text-muted">{release.summary}</p> : null}
+                  {release.sha256 ? <p className="mt-1 break-all font-mono text-xs text-muted">SHA-256: {release.sha256}</p> : null}
+                  {release.changelog ? <p className="mt-2 text-sm text-muted">{release.changelog}</p> : null}
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  <Button variant="outline" size="sm" onClick={() => setNotifyFor(release)}>
-                    <Bell className="h-3.5 w-3.5" /> Notifications
+                  <Button variant="outline" size="sm" onClick={() => adminApi.downloadRelease(release._id).then((r) => {
+                    const url = URL.createObjectURL(r.data);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = release.downloadFileName || 'installer';
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  })}>
+                    <Download className="h-3.5 w-3.5" /> Test download
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => setLatest.mutate(release._id)}>
+                    Publish / Set latest
                   </Button>
                   <Button variant="outline" size="sm" onClick={() => openEdit(release)}>
                     <Pencil className="h-3.5 w-3.5" /> Edit
@@ -173,80 +263,94 @@ export function AdminReleases() {
             </Card>
           ))}
           {releases.length === 0 ? (
-            <Card variant="elevated"><p className="text-sm text-muted">No releases published yet.</p></Card>
+            <Card variant="elevated"><p className="text-sm text-muted">No releases yet.</p></Card>
           ) : null}
         </div>
       )}
 
-      <Modal
-        open={open}
-        onClose={() => setOpen(false)}
-        title={editing ? 'Edit release' : 'New release'}
-        size="lg"
-        footer={
-          <>
-            <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
-            <Button type="submit" form="release-form" loading={save.isPending}>
-              {editing ? 'Save changes' : 'Publish release'}
-            </Button>
-          </>
-        }
-      >
+      <Modal open={open} onClose={() => setOpen(false)} title={editing ? 'Edit release' : 'New release'} size="lg" footer={
+        <>
+          <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
+          <Button type="submit" form="release-form" loading={save.isPending}>
+            {editing ? 'Save changes' : 'Create release'}
+          </Button>
+        </>
+      }>
         <form id="release-form" onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
-          <Input label="Version" placeholder="1.8.5" value={form.version} onChange={(e) => setForm({ ...form, version: e.target.value })} />
+          <Input label="Version" value={form.version} onChange={(e) => setForm({ ...form, version: e.target.value })} error={fieldErrors.version} />
           <Input label="Released at" type="datetime-local" value={form.releasedAt} onChange={(e) => setForm({ ...form, releasedAt: e.target.value })} />
           <Input label="Title" className="sm:col-span-2" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
           <Input label="Summary" className="sm:col-span-2" value={form.summary} onChange={(e) => setForm({ ...form, summary: e.target.value })} />
-          <Textarea label="Notes (Markdown)" className="sm:col-span-2" rows={8} value={form.notesMarkdown} onChange={(e) => setForm({ ...form, notesMarkdown: e.target.value })} />
-          <Input label="Download URL" className="sm:col-span-2" type="url" placeholder="https://…" value={form.downloadUrl} onChange={(e) => setForm({ ...form, downloadUrl: e.target.value })} />
+          <Textarea label="Changelog" className="sm:col-span-2" rows={4} value={form.changelog} onChange={(e) => setForm({ ...form, changelog: e.target.value })} />
+          <Textarea label="Notes (Markdown)" className="sm:col-span-2" rows={4} value={form.notesMarkdown} onChange={(e) => setForm({ ...form, notesMarkdown: e.target.value })} />
+
+          <div className="sm:col-span-2">
+            <label className="mb-2 block text-sm font-medium text-ink">Source</label>
+            <div className="flex gap-3">
+              <label className="flex items-center gap-2 text-sm"><input type="radio" checked={form.sourceMode === 'local'} onChange={() => setForm({ ...form, sourceMode: 'local' })} /> Direct file upload</label>
+              <label className="flex items-center gap-2 text-sm"><input type="radio" checked={form.sourceMode === 'external'} onChange={() => setForm({ ...form, sourceMode: 'external' })} /> External / cPanel URL</label>
+            </div>
+          </div>
+
+          {form.sourceMode === 'local' ? (
+            <div className="sm:col-span-2">
+              <label className="mb-2 block text-sm font-medium text-ink">Installer file (.msi / .exe)</label>
+              <input type="file" accept=".msi,.exe" onChange={(e) => setFile(e.target.files?.[0] || null)} />
+              {file ? <p className="mt-1 text-xs text-muted">{file.name} · {formatBytes(file.size)}</p> : null}
+              {progress > 0 && progress < 100 ? (
+                <div className="mt-2 h-2 w-full rounded bg-line">
+                  <div className="h-2 rounded bg-accent" style={{ width: `${progress}%` }} />
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <>
+              <Input label="External download URL" className="sm:col-span-2" value={form.externalUrl} onChange={(e) => setForm({ ...form, externalUrl: e.target.value })} error={fieldErrors.externalUrl} />
+              <Input label="File size (bytes)" type="number" value={form.fileSize} onChange={(e) => setForm({ ...form, fileSize: e.target.value })} />
+              <Input label="SHA-256 (optional)" value={form.sha256} onChange={(e) => setForm({ ...form, sha256: e.target.value })} error={fieldErrors.sha256} />
+            </>
+          )}
+
+          <select className="rounded-xl border border-line bg-surface px-3 py-2 text-sm" value={form.installerType} onChange={(e) => setForm({ ...form, installerType: e.target.value })}>
+            <option value="msi">MSI</option>
+            <option value="exe">EXE</option>
+          </select>
+          <select className="rounded-xl border border-line bg-surface px-3 py-2 text-sm" value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>
+            <option value="draft">Draft</option>
+            <option value="published">Published</option>
+            <option value="archived">Archived</option>
+          </select>
+          <Input label="Download file name" className="sm:col-span-2" value={form.downloadFileName} onChange={(e) => setForm({ ...form, downloadFileName: e.target.value })} />
+          <Input label="Min supported version" value={form.minSupportedVersion} onChange={(e) => setForm({ ...form, minSupportedVersion: e.target.value })} error={fieldErrors.minSupportedVersion} />
+
           <div className="flex flex-wrap gap-4 sm:col-span-2">
             <label className="flex items-center gap-2 text-sm text-ink">
-              <input type="checkbox" className="h-4 w-4 rounded border-line text-accent" checked={form.isLatest} onChange={(e) => setForm({ ...form, isLatest: e.target.checked })} />
-              Mark as latest
+              <input type="checkbox" className="h-4 w-4 rounded border-line text-accent" checked={form.isMandatory} onChange={(e) => setForm({ ...form, isMandatory: e.target.checked })} />
+              Mandatory / critical update
             </label>
             <label className="flex items-center gap-2 text-sm text-ink">
-              <input type="checkbox" className="h-4 w-4 rounded border-line text-accent" checked={form.downloadAvailable} onChange={(e) => setForm({ ...form, downloadAvailable: e.target.checked })} />
-              Download available
-            </label>
-            <label className="flex items-center gap-2 text-sm text-ink">
-              <input type="checkbox" className="h-4 w-4 rounded border-line text-accent" checked={form.notifyEnabled} onChange={(e) => setForm({ ...form, notifyEnabled: e.target.checked })} />
-              Notify-me open
+              <input type="checkbox" className="h-4 w-4 rounded border-line text-accent" checked={form.setAsLatest} onChange={(e) => setForm({ ...form, setAsLatest: e.target.checked })} />
+              Set as latest
             </label>
           </div>
           {error ? <p className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-sm text-danger sm:col-span-2">{error}</p> : null}
         </form>
       </Modal>
 
-      <Modal
-        open={Boolean(notifyFor)}
-        onClose={() => setNotifyFor(null)}
-        title={`Notifications · v${notifyFor?.version || ''}`}
-        description="People who asked to be notified about this release."
-      >
-        {notificationsQuery.isLoading ? (
-          <Skeleton className="h-24" />
-        ) : notificationsQuery.data?.data?.length ? (
+      <ConfirmDialog open={Boolean(confirm)} onClose={() => setConfirm(null)} onConfirm={() => remove.mutate(confirm._id)} title="Delete release?" message={`Delete v${confirm?.version || ''} and its binary?`} loading={remove.isPending} />
+
+      <Modal open={Boolean(notifyFor)} onClose={() => setNotifyFor(null)} title={`Notifications · v${notifyFor?.version || ''}`}>
+        {notificationsQuery.isLoading ? <Skeleton className="h-24" /> : (
           <ul className="divide-y divide-line">
-            {notificationsQuery.data.data.map((item) => (
+            {(notificationsQuery.data?.data || []).map((item) => (
               <li key={item._id} className="flex items-center justify-between gap-3 py-2 text-sm">
                 <span className="text-ink">{item.email}</span>
                 <span className="text-xs text-muted">{formatDateTime(item.createdAt)}</span>
               </li>
             ))}
           </ul>
-        ) : (
-          <p className="text-sm text-muted">No notifications yet.</p>
         )}
       </Modal>
-
-      <ConfirmDialog
-        open={Boolean(confirm)}
-        onClose={() => setConfirm(null)}
-        onConfirm={() => remove.mutate(confirm._id)}
-        title="Delete release?"
-        message={`Delete v${confirm?.version || ''} and its notifications?`}
-        loading={remove.isPending}
-      />
     </div>
   );
 }

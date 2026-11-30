@@ -71,8 +71,6 @@ export const defaultLanding = {
     subtitle: '',
     items: [
       { name: 'Windows 10 / 11', statusLabel: 'Optimised desktop client', description: '', iconKey: 'monitor', accent: 'indigo', visible: true, sortOrder: 1 },
-      { name: 'Unlimited profiles', statusLabel: 'On the Pro plan', description: '', iconKey: 'layers', accent: 'sky', visible: true, sortOrder: 2 },
-      { name: 'Session isolation', statusLabel: 'Separate cookies & cache', description: '', iconKey: 'shield-check', accent: 'emerald', visible: true, sortOrder: 3 },
     ],
   },
   pricingSection: {

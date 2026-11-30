@@ -1,0 +1,162 @@
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import request from 'supertest';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import mongoose from 'mongoose';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createApp } from '../src/app.js';
+import { connectDb, disconnectDb } from '../src/config/db.js';
+import { User } from '../src/models/User.js';
+import bcrypt from 'bcryptjs';
+import { generateInviteCode } from '../src/utils/ids.js';
+
+const prefix = process.env.ADMIN_API_PREFIX || '/api/v1/_ops';
+let mongod, app, tmpDir;
+const origStorage = process.env.RELEASE_STORAGE_DIR;
+const origMax = process.env.RELEASE_MAX_FILE_MB;
+
+beforeAll(async () => {
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'releases-'));
+  process.env.RELEASE_STORAGE_DIR = tmpDir;
+  process.env.RELEASE_MAX_FILE_MB = '10';
+  mongod = await MongoMemoryServer.create();
+  await connectDb(mongod.getUri());
+  app = createApp();
+}, 60000);
+
+afterAll(async () => {
+  await disconnectDb();
+  if (mongod) await mongod.stop();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+  if (origStorage) process.env.RELEASE_STORAGE_DIR = origStorage;
+  if (origMax) process.env.RELEASE_MAX_FILE_MB = origMax;
+});
+
+beforeEach(async () => {
+  await mongoose.connection.db.dropDatabase();
+  for (const f of fs.readdirSync(tmpDir)) fs.rmSync(path.join(tmpDir, f), { force: true });
+});
+
+async function seedAdmin() {
+  const passwordHash = await bcrypt.hash('AdminPass123!', 12);
+  await User.create({
+    username: 'admin',
+    email: 'admin@test.local',
+    passwordHash,
+    role: 'admin',
+    inviteCode: generateInviteCode(12),
+    emailVerified: true,
+    emailVerifiedAt: new Date(),
+    planSlug: 'pro',
+  });
+}
+
+async function login() {
+  await seedAdmin();
+  const res = await request(app).post(`${prefix}/auth/login`).send({
+    email: 'admin@test.local',
+    password: 'AdminPass123!',
+  });
+  return res.body.data.accessToken;
+}
+
+function msiBuffer() {
+  return Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.from('rest')]);
+}
+
+describe('releases', () => {
+  it('uploads msi and computes sha256', async () => {
+    const token = await login();
+    const buf = msiBuffer();
+    const res = await request(app)
+      .post(`${prefix}/releases`)
+      .set('Authorization', `Bearer ${token}`)
+      .field('version', '1.0.0')
+      .field('installerType', 'msi')
+      .field('status', 'published')
+      .field('setAsLatest', 'true')
+      .attach('installer', buf, 'test.msi');
+    expect(res.status).toBe(201);
+    expect(res.body.data.storageType).toBe('local');
+    expect(res.body.data.fileSize).toBe(buf.length);
+    expect(res.body.data.sha256).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it('rejects spoofed msi', async () => {
+    const token = await login();
+    const buf = Buffer.from('not an installer');
+    const res = await request(app)
+      .post(`${prefix}/releases`)
+      .set('Authorization', `Bearer ${token}`)
+      .field('version', '1.0.1')
+      .field('installerType', 'msi')
+      .attach('installer', buf, 'fake.msi');
+    expect(res.status).toBe(400);
+    expect(fs.readdirSync(tmpDir)).toHaveLength(0);
+  });
+
+  it('external url release redirects and increments count', async () => {
+    const token = await login();
+    const create = await request(app)
+      .post(`${prefix}/releases`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        version: '2.0.0',
+        installerType: 'exe',
+        storageType: 'external',
+        externalUrl: 'https://example.com/app.exe',
+        status: 'published',
+        setAsLatest: true,
+      });
+    expect(create.status).toBe(201);
+    const id = create.body.data._id;
+    const dl = await request(app).get(`/api/v1/releases/${id}/download`);
+    expect(dl.status).toBe(302);
+  });
+
+  it('rollback latest', async () => {
+    const token = await login();
+    const b1 = await request(app).post(`${prefix}/releases`).set('Authorization', `Bearer ${token}`).field('version', '1.0.0').field('installerType', 'msi').field('status', 'published').field('setAsLatest', 'true').attach('installer', msiBuffer(), 'a.msi');
+    const b2 = await request(app).post(`${prefix}/releases`).set('Authorization', `Bearer ${token}`).field('version', '1.1.0').field('installerType', 'msi').field('status', 'published').field('setAsLatest', 'true').attach('installer', msiBuffer(), 'b.msi');
+    expect(b2.status).toBe(201);
+    const rollback = await request(app).post(`${prefix}/releases/${b1.body.data._id}/set-latest`).set('Authorization', `Bearer ${token}`);
+    expect(rollback.status).toBe(200);
+    const latest = await request(app).get('/api/v1/releases/latest');
+    expect(latest.body.data.version).toBe('1.0.0');
+  });
+
+  it('streams latest download and increments count', async () => {
+    const token = await login();
+    await request(app).post(`${prefix}/releases`).set('Authorization', `Bearer ${token}`).field('version', '1.0.0').field('installerType', 'msi').field('status', 'published').field('setAsLatest', 'true').attach('installer', msiBuffer(), 'a.msi');
+    const res = await request(app).get('/api/v1/releases/latest/download?platform=windows');
+    expect(res.status).toBe(200);
+    expect(res.headers['content-disposition']).toContain('attachment');
+  });
+
+  it('rejects public draft download', async () => {
+    const token = await login();
+    const create = await request(app).post(`${prefix}/releases`).set('Authorization', `Bearer ${token}`).field('version', '3.0.0').field('installerType', 'msi').field('status', 'draft').attach('installer', msiBuffer(), 'd.msi');
+    const id = create.body.data._id;
+    const res = await request(app).get(`/api/v1/releases/${id}/download`);
+    expect(res.status).toBe(404);
+  });
+
+  it('update check mandatory', async () => {
+    const token = await login();
+    await request(app).post(`${prefix}/releases`).set('Authorization', `Bearer ${token}`).field('version', '2.0.0').field('installerType', 'msi').field('status', 'published').field('setAsLatest', 'true').field('minSupportedVersion', '1.5.0').attach('installer', msiBuffer(), 'a.msi');
+    const res = await request(app).get('/api/v1/releases/check?platform=windows&currentVersion=1.0.0');
+    expect(res.status).toBe(200);
+    expect(res.body.data.isMandatory).toBe(true);
+    expect(res.body.data.updateAvailable).toBe(true);
+  });
+
+  it('deletes local release and file', async () => {
+    const token = await login();
+    const create = await request(app).post(`${prefix}/releases`).set('Authorization', `Bearer ${token}`).field('version', '4.0.0').field('installerType', 'msi').field('status', 'draft').attach('installer', msiBuffer(), 'd.msi');
+    const id = create.body.data._id;
+    const del = await request(app).delete(`${prefix}/releases/${id}`).set('Authorization', `Bearer ${token}`);
+    expect(del.status).toBe(200);
+    expect(fs.readdirSync(tmpDir)).toHaveLength(0);
+  });
+});

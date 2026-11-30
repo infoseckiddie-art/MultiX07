@@ -31,9 +31,11 @@ export const adminApi = {
   accounts: (params) => api.get(`${base}/accounts`, { params }),
 
   releases: () => api.get(`${base}/releases`),
-  createRelease: (payload) => api.post(`${base}/releases`, payload),
-  updateRelease: (id, payload) => api.patch(`${base}/releases/${id}`, payload),
-  deleteRelease: (id) => api.delete(`${base}/releases/${id}`),
+  createRelease: (payload, config) => api.post(`${base}/releases`, payload, config),
+  updateRelease: (id, payload, config) => api.patch(`${base}/releases/${id}`, payload, config),
+  deleteRelease: (id, params) => api.delete(`${base}/releases/${id}`, { params }),
+  setLatestRelease: (id) => api.post(`${base}/releases/${id}/set-latest`),
+  downloadRelease: (id) => api.get(`${base}/releases/${id}/download`, { responseType: 'blob' }),
   notifications: (id, params) => api.get(`${base}/releases/${id}/notifications`, { params }),
 
   downloads: () => api.get(`${base}/downloads`),

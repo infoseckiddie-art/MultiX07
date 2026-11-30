@@ -5,6 +5,9 @@ import {
   listAds,
   listReleases,
   latestRelease,
+  downloadLatestRelease,
+  downloadRelease,
+  checkReleaseUpdate,
   notifyRelease,
   trackDownloadInterest,
   submitFeedback,
@@ -22,6 +25,9 @@ router.get('/plans', asyncHandler(listPlans));
 router.get('/ads/active', asyncHandler(listAds));
 router.get('/releases', asyncHandler(listReleases));
 router.get('/releases/latest', asyncHandler(latestRelease));
+router.get('/releases/latest/download', publicWriteLimiter, asyncHandler(downloadLatestRelease));
+router.get('/releases/:id/download', publicWriteLimiter, validate({ params: releaseIdParamsSchema }), asyncHandler(downloadRelease));
+router.get('/releases/check', asyncHandler(checkReleaseUpdate));
 router.post(
   '/releases/:id/notify',
   publicWriteLimiter,

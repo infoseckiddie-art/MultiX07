@@ -1,9 +1,11 @@
 import mongoose from 'mongoose';
 import jwt from 'jsonwebtoken';
+import path from 'node:path';
 import { ZodError } from 'zod';
 import { AppError } from '../utils/AppError.js';
 import env from '../config/env.js';
 import logger from '../config/logger.js';
+import * as releaseStorage from '../utils/releaseStorage.js';
 
 export function notFoundHandler(req, res) {
   if (req.originalUrl.startsWith('/api')) {
@@ -58,6 +60,10 @@ export function errorHandler(error, req, res, _next) {
     status = 400;
     code = 'BAD_REQUEST';
     message = 'Invalid JSON body';
+  }
+
+  if (req?.file?.path) {
+    releaseStorage.deleteLocalReleaseFile(path.basename(req.file.path)).catch(() => {});
   }
 
   if (status >= 500) {

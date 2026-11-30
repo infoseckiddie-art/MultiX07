@@ -45,6 +45,8 @@ const schema = z.object({
   LEGACY_MYSQL_USER: z.string().default('root'),
   LEGACY_MYSQL_PASSWORD: z.string().default(''),
   LEGACY_MYSQL_DATABASE: z.string().default('multix_db'),
+  RELEASE_STORAGE_DIR: z.string().default('./storage/releases'),
+  RELEASE_MAX_FILE_MB: z.coerce.number().int().positive().default(500),
 });
 
 const parsed = schema.safeParse(process.env);

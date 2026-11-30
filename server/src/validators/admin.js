@@ -90,23 +90,51 @@ export const adBodySchema = z
   })
   .strict();
 
+const boolField = z.preprocess((value) => {
+  if (value === true || value === 'true' || value === 1 || value === '1') return true;
+  if (value === false || value === 'false' || value === 0 || value === '0') return false;
+  return value;
+}, z.boolean());
+
+const semverField = z.string().trim().refine((value) => /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(value), 'Invalid SemVer version');
+
+const externalUrlField = z
+  .string()
+  .trim()
+  .max(2000)
+  .refine((value) => {
+    if (value === '') return true;
+    try {
+      const url = new URL(value);
+      if (url.protocol === 'https:') return true;
+      if (url.protocol === 'http:' && (url.hostname === 'localhost' || url.hostname === '127.0.0.1') && process.env.NODE_ENV !== 'production') return true;
+      return false;
+    } catch {
+      return false;
+    }
+  }, 'External URL must be a direct https:// URL');
+
 export const releaseBodySchema = z
   .object({
-    version: z.string().trim().min(1).max(30),
+    version: semverField,
+    platform: z.enum(['windows', 'macos', 'linux']).optional().default('windows'),
+    installerType: z.enum(['msi', 'exe']).optional(),
+    storageType: z.enum(['local', 'external']).optional(),
+    externalUrl: externalUrlField.optional().default(''),
+    downloadFileName: z.string().trim().max(200).optional().default(''),
+    fileSize: z.coerce.number().int().min(0).optional().default(0),
+    sha256: z.string().trim().toLowerCase().refine((v) => v === '' || /^[a-f0-9]{64}$/.test(v), 'Invalid SHA-256').optional().default(''),
+    changelog: z.string().max(50000).optional().default(''),
     title: z.string().trim().max(200).optional().default(''),
     summary: z.string().trim().max(500).optional().default(''),
     notesMarkdown: z.string().max(20000).optional().default(''),
     releasedAt: z.string().datetime().optional(),
-    isLatest: z.boolean().optional().default(false),
-    downloadAvailable: z.boolean().optional().default(false),
-    downloadUrl: z
-      .string()
-      .trim()
-      .max(500)
-      .optional()
-      .default('')
-      .refine((value) => value === '' || /^https?:\/\/\S+$/i.test(value), 'Enter a valid URL'),
-    notifyEnabled: z.boolean().optional().default(true),
+    status: z.enum(['draft', 'published', 'archived']).optional().default('draft'),
+    isLatest: boolField.optional().default(false),
+    isMandatory: boolField.optional().default(false),
+    minSupportedVersion: z.string().trim().refine((v) => v === '' || /^\d+\.\d+\.\d+/.test(v), 'Invalid SemVer').optional().default(''),
+    publishNow: boolField.optional().default(false),
+    setAsLatest: boolField.optional().default(false),
   })
   .strict();
 
