@@ -22,7 +22,6 @@
     "test": "npm run test -w server && npm run test -w client"
   },
   "devDependencies": {
-    "@rollup/rollup-linux-x64-gnu": "^4.69.0",
     "concurrently": "^9.1.2"
   },
   "dependencies": {
