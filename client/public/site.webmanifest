@@ -1,0 +1,13 @@
+{
+  "name": "MultiX 07",
+  "short_name": "MultiX",
+  "description": "Browsers are for Browsing, MultiX is for Working.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0B0F19",
+  "theme_color": "#0B0F19",
+  "icons": [
+    { "src": "/logo-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/logo-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

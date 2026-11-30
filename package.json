@@ -1,0 +1,28 @@
+{
+  "name": "multix-mern",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "client",
+    "server"
+  ],
+  "scripts": {
+    "install:all": "npm install",
+    "dev": "concurrently -n api,web -c cyan,magenta \"npm run dev -w server\" \"npm run dev -w client\"",
+    "build": "npm run build -w client",
+    "start": "npm run start -w server",
+    "seed": "npm run seed -w server",
+    "import:legacy": "npm run import:legacy -w server",
+    "lint": "npm run lint -w server && npm run lint -w client",
+    "format": "npm run format -w server && npm run format -w client",
+    "test": "npm run test -w server && npm run test -w client"
+  },
+  "devDependencies": {
+    "@rollup/rollup-linux-x64-gnu": "^4.69.0",
+    "concurrently": "^9.1.2"
+  },
+  "dependencies": {
+    "framer-motion": "^11.18.2"
+  }
+}

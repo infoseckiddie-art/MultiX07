@@ -1,0 +1,377 @@
+import { User } from '../models/User.js';
+import { Plan } from '../models/Plan.js';
+import { InviteCode } from '../models/InviteCode.js';
+import { AdPromo } from '../models/AdPromo.js';
+import { Feedback } from '../models/Feedback.js';
+import { ConnectedAccount } from '../models/ConnectedAccount.js';
+import { Release } from '../models/Release.js';
+import { ReleaseNotification } from '../models/ReleaseNotification.js';
+import { AuthSession } from '../models/AuthSession.js';
+import { AuditLog } from '../models/AuditLog.js';
+import { loginUser, refreshSession, logoutSession } from '../services/authService.js';
+import { adminStats } from '../services/statsService.js';
+import { generateInviteCode } from '../utils/ids.js';
+import { parsePagination, escapeRegex } from '../utils/pagination.js';
+import { badRequest, conflict, notFound } from '../utils/AppError.js';
+import { ok, created, paginated } from '../utils/response.js';
+import { ADMIN_ACCESS_COOKIE, refreshCookieOptions, clearCookieOptions } from '../utils/tokens.js';
+import { audit } from '../utils/audit.js';
+import { publicUser } from './authController.js';
+
+export async function adminLogin(req, res) {
+  const { user, accessToken, refreshToken } = await loginUser({
+    email: req.body.email,
+    password: req.body.password,
+    req,
+    requireAdmin: true,
+  });
+  res.cookie(ADMIN_ACCESS_COOKIE, refreshToken, refreshCookieOptions());
+  await audit(req, { action: 'admin.login', targetType: 'user', targetId: user._id, actorRole: 'admin' });
+  return ok(res, { user: publicUser(user), accessToken });
+}
+
+export async function adminRefresh(req, res) {
+  const token = req.cookies?.[ADMIN_ACCESS_COOKIE];
+  const result = await refreshSession({ token, req, requireAdmin: true });
+  res.cookie(ADMIN_ACCESS_COOKIE, result.refreshToken, refreshCookieOptions());
+  return ok(res, { user: publicUser(result.user), accessToken: result.accessToken });
+}
+
+export async function adminLogout(req, res) {
+  await logoutSession({ token: req.cookies?.[ADMIN_ACCESS_COOKIE], req });
+  res.clearCookie(ADMIN_ACCESS_COOKIE, clearCookieOptions());
+  return ok(res, { loggedOut: true });
+}
+
+export async function getStats(_req, res) {
+  return ok(res, await adminStats());
+}
+
+export async function listUsers(req, res) {
+  const { page, limit, skip } = parsePagination(req.query);
+  const filter = { role: 'user' };
+  if (req.query.plan) filter.planSlug = req.query.plan;
+  if (req.query.search) {
+    const rx = new RegExp(escapeRegex(req.query.search), 'i');
+    filter.$or = [{ username: rx }, { email: rx }, { inviteCode: rx }];
+  }
+  const [items, total] = await Promise.all([
+    User.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+    User.countDocuments(filter),
+  ]);
+  return paginated(res, items, { page, limit, total });
+}
+
+export async function updateUser(req, res) {
+  const user = await User.findById(req.params.id);
+  if (!user) throw notFound('User not found');
+  if (user.role === 'admin' && user._id.equals(req.user._id) && req.body.role === 'user') {
+    throw badRequest('You cannot remove your own admin role');
+  }
+  if (req.body.planSlug) {
+    const plan = await Plan.findOne({ slug: req.body.planSlug });
+    if (!plan) throw badRequest('Plan not found');
+    user.planSlug = plan.slug;
+  }
+  if (req.body.subscriptionExpiresAt !== undefined) {
+    user.subscriptionExpiresAt = req.body.subscriptionExpiresAt
+      ? new Date(req.body.subscriptionExpiresAt)
+      : null;
+  }
+  if (req.body.role) user.role = req.body.role;
+  if (req.body.emailVerified !== undefined) {
+    user.emailVerified = req.body.emailVerified;
+    user.emailVerifiedAt = req.body.emailVerified ? new Date() : null;
+  }
+  if (req.body.locked !== undefined) {
+    user.lockedUntil = req.body.locked ? new Date(Date.now() + 365 * 86400000) : null;
+    user.failedLoginAttempts = 0;
+  }
+  await user.save();
+  await audit(req, {
+    action: 'admin.user_update',
+    targetType: 'user',
+    targetId: user._id,
+    metadata: req.body,
+  });
+  return ok(res, user);
+}
+
+export async function deleteUser(req, res) {
+  if (String(req.user._id) === String(req.params.id)) {
+    throw badRequest('You cannot delete your own account');
+  }
+  const user = await User.findById(req.params.id);
+  if (!user) throw notFound('User not found');
+  if (user.role === 'admin') throw badRequest('Admin accounts cannot be deleted here');
+
+  await Promise.all([
+    ConnectedAccount.deleteMany({ user: user._id }),
+    AuthSession.deleteMany({ user: user._id }),
+    InviteCode.updateMany({ usedBy: user._id }, { $set: { usedBy: null } }),
+    user.deleteOne(),
+  ]);
+  await audit(req, { action: 'admin.user_delete', targetType: 'user', targetId: user._id });
+  return ok(res, { deleted: true });
+}
+
+export async function listPlans(_req, res) {
+  return ok(res, await Plan.find().sort({ sortOrder: 1, amount: 1 }).lean());
+}
+
+export async function createPlan(req, res) {
+  const plan = await Plan.create(req.body);
+  await audit(req, { action: 'admin.plan_create', targetType: 'plan', targetId: plan._id });
+  return created(res, plan);
+}
+
+export async function updatePlan(req, res) {
+  const plan = await Plan.findByIdAndUpdate(req.params.id, req.body, {
+    new: true,
+    runValidators: true,
+  });
+  if (!plan) throw notFound('Plan not found');
+  await audit(req, { action: 'admin.plan_update', targetType: 'plan', targetId: plan._id });
+  return ok(res, plan);
+}
+
+export async function deletePlan(req, res) {
+  const plan = await Plan.findByIdAndDelete(req.params.id);
+  if (!plan) throw notFound('Plan not found');
+  const inUse = await User.countDocuments({ planSlug: plan.slug });
+  if (inUse > 0) throw conflict('Move users off this plan before deleting it');
+  await audit(req, { action: 'admin.plan_delete', targetType: 'plan', targetId: plan._id });
+  return ok(res, { deleted: true });
+}
+
+export async function listInviteCodes(req, res) {
+  const { page, limit, skip } = parsePagination(req.query);
+  const filter = {};
+  if (req.query.search) filter.code = new RegExp(escapeRegex(req.query.search), 'i');
+  if (req.query.plan) filter.planSlug = req.query.plan;
+  if (req.query.used === 'true') filter.isUsed = true;
+  if (req.query.used === 'false') filter.isUsed = false;
+
+  const [items, total] = await Promise.all([
+    InviteCode.find(filter)
+      .populate('usedBy', 'username email')
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .lean(),
+    InviteCode.countDocuments(filter),
+  ]);
+  return paginated(res, items, { page, limit, total });
+}
+
+export async function createInviteCode(req, res) {
+  const plan = await Plan.findOne({ slug: req.body.planSlug });
+  if (!plan) throw badRequest('Plan not found');
+
+  let code = req.body.code;
+  if (!code) {
+    for (let i = 0; i < 6; i += 1) {
+      const candidate = generateInviteCode(12);
+      if (!(await InviteCode.exists({ code: candidate }))) {
+        code = candidate;
+        break;
+      }
+    }
+  }
+  if (!code) throw conflict('Could not generate a unique code');
+
+  const invite = await InviteCode.create({
+    code,
+    planSlug: plan.slug,
+    maxDevices: req.body.maxDevices ?? plan.maxDevices,
+    durationDays: req.body.durationDays ?? 30,
+    expiresAt: req.body.expiresAt ? new Date(req.body.expiresAt) : null,
+    createdBy: req.user._id,
+  });
+  await audit(req, {
+    action: 'admin.invite_create',
+    targetType: 'invite_code',
+    targetId: invite._id,
+  });
+  return created(res, invite);
+}
+
+export async function updateInviteCode(req, res) {
+  const invite = await InviteCode.findById(req.params.id);
+  if (!invite) throw notFound('Invite code not found');
+  for (const key of ['planSlug', 'maxDevices', 'durationDays', 'isUsed']) {
+    if (req.body[key] !== undefined) invite[key] = req.body[key];
+  }
+  if (req.body.expiresAt !== undefined) {
+    invite.expiresAt = req.body.expiresAt ? new Date(req.body.expiresAt) : null;
+  }
+  await invite.save();
+  await audit(req, {
+    action: 'admin.invite_update',
+    targetType: 'invite_code',
+    targetId: invite._id,
+  });
+  return ok(res, invite);
+}
+
+export async function deleteInviteCode(req, res) {
+  const invite = await InviteCode.findByIdAndDelete(req.params.id);
+  if (!invite) throw notFound('Invite code not found');
+  await audit(req, {
+    action: 'admin.invite_delete',
+    targetType: 'invite_code',
+    targetId: invite._id,
+  });
+  return ok(res, { deleted: true });
+}
+
+export async function listAds(_req, res) {
+  return ok(res, await AdPromo.find().sort({ createdAt: -1 }).lean());
+}
+
+export async function createAd(req, res) {
+  const ad = await AdPromo.create(req.body);
+  await audit(req, { action: 'admin.ad_create', targetType: 'ad', targetId: ad._id });
+  return created(res, ad);
+}
+
+export async function updateAd(req, res) {
+  const ad = await AdPromo.findByIdAndUpdate(req.params.id, req.body, {
+    new: true,
+    runValidators: true,
+  });
+  if (!ad) throw notFound('Ad not found');
+  await audit(req, { action: 'admin.ad_update', targetType: 'ad', targetId: ad._id });
+  return ok(res, ad);
+}
+
+export async function deleteAd(req, res) {
+  const ad = await AdPromo.findByIdAndDelete(req.params.id);
+  if (!ad) throw notFound('Ad not found');
+  await audit(req, { action: 'admin.ad_delete', targetType: 'ad', targetId: ad._id });
+  return ok(res, { deleted: true });
+}
+
+export async function listFeedback(req, res) {
+  const { page, limit, skip } = parsePagination(req.query);
+  const filter = {};
+  if (req.query.status) filter.status = req.query.status;
+  if (req.query.search) {
+    const rx = new RegExp(escapeRegex(req.query.search), 'i');
+    filter.$or = [{ username: rx }, { email: rx }, { message: rx }];
+  }
+  const [items, total] = await Promise.all([
+    Feedback.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+    Feedback.countDocuments(filter),
+  ]);
+  return paginated(res, items, { page, limit, total });
+}
+
+export async function updateFeedback(req, res) {
+  const feedback = await Feedback.findByIdAndUpdate(
+    req.params.id,
+    { status: req.body.status },
+    { new: true }
+  );
+  if (!feedback) throw notFound('Feedback not found');
+  return ok(res, feedback);
+}
+
+export async function deleteFeedback(req, res) {
+  const feedback = await Feedback.findByIdAndDelete(req.params.id);
+  if (!feedback) throw notFound('Feedback not found');
+  await audit(req, { action: 'admin.feedback_delete', targetType: 'feedback', targetId: feedback._id });
+  return ok(res, { deleted: true });
+}
+
+export async function listAccounts(req, res) {
+  const { page, limit, skip } = parsePagination(req.query);
+  const [items, total] = await Promise.all([
+    ConnectedAccount.find()
+      .populate('user', 'username email planSlug')
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .lean(),
+    ConnectedAccount.countDocuments(),
+  ]);
+  return paginated(res, items, { page, limit, total });
+}
+
+export async function listReleases(_req, res) {
+  return ok(res, await Release.find().sort({ releasedAt: -1 }).lean());
+}
+
+async function syncLatest(id) {
+  await Release.updateMany({ _id: { $ne: id } }, { $set: { isLatest: false } });
+}
+
+export async function createRelease(req, res) {
+  const release = await Release.create(req.body);
+  if (release.isLatest) await syncLatest(release._id);
+  await audit(req, { action: 'admin.release_create', targetType: 'release', targetId: release._id });
+  return created(res, release);
+}
+
+export async function updateRelease(req, res) {
+  const release = await Release.findByIdAndUpdate(req.params.id, req.body, {
+    new: true,
+    runValidators: true,
+  });
+  if (!release) throw notFound('Release not found');
+  if (release.isLatest) await syncLatest(release._id);
+  await audit(req, { action: 'admin.release_update', targetType: 'release', targetId: release._id });
+  return ok(res, release);
+}
+
+export async function deleteRelease(req, res) {
+  const release = await Release.findByIdAndDelete(req.params.id);
+  if (!release) throw notFound('Release not found');
+  await ReleaseNotification.deleteMany({ release: release._id });
+  await audit(req, { action: 'admin.release_delete', targetType: 'release', targetId: release._id });
+  return ok(res, { deleted: true });
+}
+
+export async function releaseNotifications(req, res) {
+  const { page, limit, skip } = parsePagination(req.query);
+  const filter = { release: req.params.id };
+  const [items, total] = await Promise.all([
+    ReleaseNotification.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+    ReleaseNotification.countDocuments(filter),
+  ]);
+  return paginated(res, items, { page, limit, total });
+}
+
+export async function downloadStats(_req, res) {
+  const releases = await Release.find()
+    .select('version title releasedAt downloadInterestCount notifyEnabled')
+    .sort({ releasedAt: -1 })
+    .lean();
+  const counts = await ReleaseNotification.aggregate([
+    { $group: { _id: '$release', count: { $sum: 1 } } },
+  ]);
+  const map = new Map(counts.map((row) => [String(row._id), row.count]));
+  return ok(
+    res,
+    releases.map((release) => ({
+      ...release,
+      notificationCount: map.get(String(release._id)) || 0,
+    }))
+  );
+}
+
+export async function listAuditLogs(req, res) {
+  const { page, limit, skip } = parsePagination(req.query);
+  const filter = {};
+  if (req.query.action) filter.action = new RegExp(escapeRegex(req.query.action), 'i');
+  const [items, total] = await Promise.all([
+    AuditLog.find(filter)
+      .populate('actor', 'username email role')
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .lean(),
+    AuditLog.countDocuments(filter),
+  ]);
+  return paginated(res, items, { page, limit, total });
+}

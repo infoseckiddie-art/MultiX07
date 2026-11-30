@@ -1,0 +1,197 @@
+import bcrypt from 'bcryptjs';
+import env from '../config/env.js';
+import { connectDb, disconnectDb } from '../config/db.js';
+import logger from '../config/logger.js';
+import { User } from '../models/User.js';
+import { Plan } from '../models/Plan.js';
+import { AdPromo } from '../models/AdPromo.js';
+import { Release } from '../models/Release.js';
+import { generateInviteCode } from '../utils/ids.js';
+
+const plans = [
+  {
+    title: 'Basic',
+    slug: 'basic',
+    subtitle: 'Everything you need to get started',
+    amount: 0,
+    currency: 'MMK',
+    period: 'lifetime',
+    features: [
+      'Up to 3 accounts support',
+      'Lifetime free access',
+      'Basic session isolation',
+      'Community support',
+    ],
+    maxAccounts: 3,
+    maxDevices: 1,
+    isFeatured: false,
+    badgeText: '',
+    buttonText: 'Free forever',
+    buttonVariant: 'success',
+    sortOrder: 1,
+    active: true,
+  },
+  {
+    title: 'Pro',
+    slug: 'pro',
+    subtitle: 'For people who run many accounts every day',
+    amount: 32000,
+    currency: 'MMK',
+    period: 'month',
+    features: [
+      'Unlimited accounts with no restrictions',
+      'Premium updates & features',
+      'Unlimited instances per app',
+      'Session & multi-login',
+      'Unlimited workspaces',
+      'Priority support',
+    ],
+    maxAccounts: 0,
+    maxDevices: 0,
+    isFeatured: true,
+    badgeText: 'POPULAR',
+    buttonText: 'Upgrade to Pro',
+    buttonVariant: 'primary',
+    sortOrder: 2,
+    active: true,
+  },
+];
+
+const releases = [
+  {
+    version: '1.8.4',
+    title: 'Faster translations, smarter notifications',
+    summary: 'Telegram Translate upgrade, 13 target languages and faster account switching.',
+    notesMarkdown:
+      '- Telegram Translate has been upgraded\n- Includes 13 target languages\n- Notification red-dot included\n- Loading system installed to reduce loading time when switching accounts\n- VPN speed is further expanded and improved',
+    releasedAt: new Date('2026-08-02T00:00:00.000Z'),
+    isLatest: true,
+    downloadAvailable: false,
+    notifyEnabled: true,
+  },
+  {
+    version: '1.8.3',
+    title: 'Stability and session improvements',
+    summary: 'Better session isolation and reliability across workspaces.',
+    notesMarkdown:
+      '- Improved session isolation\n- Reduced memory usage when many workspaces are open\n- Fixed an issue with restoring the last active account',
+    releasedAt: new Date('2026-06-18T00:00:00.000Z'),
+    isLatest: false,
+    downloadAvailable: false,
+    notifyEnabled: true,
+  },
+  {
+    version: '1.8.2',
+    title: 'Workspace foundations',
+    summary: 'Initial workspace management and platform polish.',
+    notesMarkdown:
+      '- Introduced workspace management\n- Refined platform launcher\n- Performance and stability fixes',
+    releasedAt: new Date('2026-04-09T00:00:00.000Z'),
+    isLatest: false,
+    downloadAvailable: false,
+    notifyEnabled: true,
+  },
+];
+
+async function seedAdmin() {
+  const passwordHash = await bcrypt.hash(env.SEED_ADMIN_PASSWORD, 12);
+  let user = await User.findOne({ $or: [{ email: env.SEED_ADMIN_EMAIL }, { username: env.SEED_ADMIN_USERNAME }] });
+  if (!user) {
+    for (let i = 0; i < 5; i += 1) {
+      try {
+        user = await User.create({
+          username: env.SEED_ADMIN_USERNAME,
+          email: env.SEED_ADMIN_EMAIL,
+          passwordHash,
+          role: 'admin',
+          inviteCode: generateInviteCode(12),
+          emailVerified: true,
+          emailVerifiedAt: new Date(),
+          planSlug: 'pro',
+        });
+        break;
+      } catch (error) {
+        if (error?.code === 11000 && error.keyPattern?.inviteCode) continue;
+        if (error?.code === 11000) {
+          user = await User.findOne({ email: env.SEED_ADMIN_EMAIL });
+          break;
+        }
+        throw error;
+      }
+    }
+  }
+  if (!user) throw new Error('Could not seed admin user');
+  user.role = 'admin';
+  user.emailVerified = true;
+  user.passwordHash = passwordHash;
+  await user.save();
+  logger.info({ email: user.email }, 'Admin user ready');
+}
+
+async function seedDemoUser() {
+  if (!env.SEED_DEMO_USER) return;
+  const email = 'demo@multix07.local';
+  const passwordHash = await bcrypt.hash('Demo1234!', 12);
+  await User.updateOne(
+    { email },
+    {
+      $setOnInsert: {
+        username: 'demo_user',
+        email,
+        passwordHash,
+        role: 'user',
+        inviteCode: generateInviteCode(12),
+        emailVerified: true,
+        emailVerifiedAt: new Date(),
+        planSlug: 'basic',
+      },
+    },
+    { upsert: true }
+  );
+  logger.info({ email }, 'Demo user ready (password: Demo1234!)');
+}
+
+async function run() {
+  await connectDb();
+
+  for (const plan of plans) {
+    await Plan.updateOne({ slug: plan.slug }, { $set: plan }, { upsert: true });
+  }
+  logger.info('Plans seeded');
+
+  await AdPromo.updateOne(
+    { title: 'Advertise on MultiX 07' },
+    {
+      $set: {
+        title: 'Advertise on MultiX 07',
+        description: 'Reach thousands of daily MultiX users. Contact us to place a promotion.',
+        contactLink: `https://t.me/${env.TELEGRAM_USERNAME}`,
+        active: true,
+      },
+    },
+    { upsert: true }
+  );
+  logger.info('Promotion seeded');
+
+  for (const release of releases) {
+    await Release.updateOne(
+      { version: release.version },
+      { $set: release },
+      { upsert: true }
+    );
+  }
+  await Release.updateMany({ version: { $ne: '1.8.4' } }, { $set: { isLatest: false } });
+  logger.info('Releases seeded');
+
+  await seedAdmin();
+  await seedDemoUser();
+
+  logger.info('Seed complete');
+  await disconnectDb();
+}
+
+run().catch(async (error) => {
+  logger.error({ err: error }, 'Seed failed');
+  await disconnectDb().catch(() => {});
+  process.exit(1);
+});
