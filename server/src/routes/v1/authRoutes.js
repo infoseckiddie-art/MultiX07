@@ -29,15 +29,15 @@ import {
 
 const router = Router();
 
-router.post('/register/request-otp', otpLimiter, validate({ body: emailBodySchema }), requestRegisterOtp);
-router.post('/register/verify-otp', otpVerifyLimiter, validate({ body: verifyOtpBodySchema }), verifyRegisterOtp);
-router.post('/register', validate({ body: registerBodySchema }), register);
-router.post('/login', loginLimiter, validate({ body: loginBodySchema }), login);
+router.post('/register/request-otp', otpLimiter, validate({ body: emailBodySchema }), asyncHandler(requestRegisterOtp));
+router.post('/register/verify-otp', otpVerifyLimiter, validate({ body: verifyOtpBodySchema }), asyncHandler(verifyRegisterOtp));
+router.post('/register', validate({ body: registerBodySchema }), asyncHandler(register));
+router.post('/login', loginLimiter, validate({ body: loginBodySchema }), asyncHandler(login));
 router.post('/refresh', asyncHandler(refresh));
-router.post('/logout', logout);
-router.get('/me', requireAuth, me);
-router.post('/forgot-password', otpLimiter, validate({ body: emailBodySchema }), forgotPassword);
-router.post('/reset-password/verify-otp', otpVerifyLimiter, validate({ body: verifyOtpBodySchema }), verifyResetOtp);
-router.post('/reset-password', otpVerifyLimiter, validate({ body: resetPasswordBodySchema }), resetPassword);
+router.post('/logout', asyncHandler(logout));
+router.get('/me', requireAuth, asyncHandler(me));
+router.post('/forgot-password', otpLimiter, validate({ body: emailBodySchema }), asyncHandler(forgotPassword));
+router.post('/reset-password/verify-otp', otpVerifyLimiter, validate({ body: verifyOtpBodySchema }), asyncHandler(verifyResetOtp));
+router.post('/reset-password', otpVerifyLimiter, validate({ body: resetPasswordBodySchema }), asyncHandler(resetPassword));
 
 export default router;

@@ -34,6 +34,7 @@ const AdminDashboard = lazy(() =>
 );
 const AdminUsers = lazy(() => import('./pages/portal/AdminUsers.jsx').then((m) => ({ default: m.AdminUsers })));
 const AdminPlans = lazy(() => import('./pages/portal/AdminPlans.jsx').then((m) => ({ default: m.AdminPlans })));
+const AdminLanding = lazy(() => import('./pages/portal/AdminLanding.jsx').then((m) => ({ default: m.AdminLanding })));
 const AdminInviteCodes = lazy(() =>
   import('./pages/portal/AdminInviteCodes.jsx').then((m) => ({ default: m.AdminInviteCodes }))
 );
@@ -94,6 +95,7 @@ export function App() {
               <Route index element={<AdminDashboard />} />
               <Route path="users" element={<AdminUsers />} />
               <Route path="plans" element={<AdminPlans />} />
+              <Route path="landing" element={<AdminLanding />} />
               <Route path="invite-codes" element={<AdminInviteCodes />} />
               <Route path="ads" element={<AdminAds />} />
               <Route path="feedback" element={<AdminFeedback />} />

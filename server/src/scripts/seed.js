@@ -6,6 +6,8 @@ import { User } from '../models/User.js';
 import { Plan } from '../models/Plan.js';
 import { AdPromo } from '../models/AdPromo.js';
 import { Release } from '../models/Release.js';
+import { LandingContent } from '../models/LandingContent.js';
+import { defaultLanding } from '../data/defaultLanding.js';
 import { generateInviteCode } from '../utils/ids.js';
 
 const plans = [
@@ -201,6 +203,9 @@ async function run() {
   }
   await Release.updateMany({ version: { $ne: '1.8.4' } }, { $set: { isLatest: false } });
   logger.info('Releases seeded');
+
+  await LandingContent.updateOne({ key: 'default' }, { $setOnInsert: defaultLanding }, { upsert: true });
+  logger.info('Landing content seeded');
 
   await seedAdmin();
   await seedDemoUser();

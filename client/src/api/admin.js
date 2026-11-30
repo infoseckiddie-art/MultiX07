@@ -38,4 +38,13 @@ export const adminApi = {
 
   downloads: () => api.get(`${base}/downloads`),
   auditLogs: (params) => api.get(`${base}/audit-logs`, { params }),
+
+  landing: () => api.get(`${base}/landing`),
+  updateLandingSectionOrder: (payload) => api.patch(`${base}/landing/section-order`, payload),
+  updateLandingSection: (key, payload) => api.patch(`${base}/landing/sections/${key}`, payload),
+  createLandingItem: (collection, payload) => api.post(`${base}/landing/items/${collection}`, payload),
+  updateLandingItem: (collection, id, payload) => api.patch(`${base}/landing/items/${collection}/${id}`, payload),
+  deleteLandingItem: (collection, id) => api.delete(`${base}/landing/items/${collection}/${id}`),
+  reorderLandingItems: (collection, ids) => api.patch(`${base}/landing/items/${collection}/reorder`, { ids }),
+  resetLanding: (payload) => api.post(`${base}/landing/reset`, payload),
 };

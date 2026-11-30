@@ -41,6 +41,7 @@ export function AdminPlans() {
   const [form, setForm] = useState(emptyPlan);
   const [confirm, setConfirm] = useState(null);
   const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState({});
 
   const { data: plans, isLoading } = useQuery({
     queryKey: ['admin', 'plans'],
@@ -52,13 +53,34 @@ export function AdminPlans() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['admin', 'plans'] });
       queryClient.invalidateQueries({ queryKey: ['public', 'plans'] });
+      queryClient.invalidateQueries({ queryKey: ['landing'] });
       queryClient.invalidateQueries({ queryKey: ['subscription'] });
       toast.success(editing ? 'Plan updated' : 'Plan created');
       setOpen(false);
       setEditing(null);
       setForm(emptyPlan);
     },
-    onError: (requestError) => setError(getErrorMessage(requestError, 'Could not save the plan')),
+    onError: (requestError) => {
+      const details = requestError?.response?.data?.error?.details;
+      const nextFieldErrors = {};
+      const unmatched = [];
+      if (Array.isArray(details)) {
+        details.forEach((d) => {
+          const field = d?.field || d?.path;
+          if (field && (field in emptyPlan || field === 'features')) {
+            nextFieldErrors[field] = d.message;
+          } else if (field) {
+            unmatched.push(`${field}: ${d.message}`);
+          } else {
+            unmatched.push(d.message);
+          }
+        });
+      }
+      setFieldErrors(nextFieldErrors);
+      if (unmatched.length) setError(unmatched.join('; '));
+      else if (!Object.keys(nextFieldErrors).length) setError(getErrorMessage(requestError, 'Could not save the plan'));
+      else setError('');
+    },
   });
 
   const remove = useMutation({
@@ -76,6 +98,7 @@ export function AdminPlans() {
     setEditing(null);
     setForm(emptyPlan);
     setError('');
+    setFieldErrors({});
     setOpen(true);
   };
 
@@ -83,6 +106,7 @@ export function AdminPlans() {
     setEditing(plan);
     setForm(toForm(plan));
     setError('');
+    setFieldErrors({});
     setOpen(true);
   };
 
@@ -90,15 +114,24 @@ export function AdminPlans() {
     event.preventDefault();
     setError('');
     const payload = {
-      ...form,
-      amount: Number(form.amount) || 0,
-      maxAccounts: Number(form.maxAccounts) || 0,
-      maxDevices: Number(form.maxDevices) || 0,
-      sortOrder: Number(form.sortOrder) || 0,
+      title: String(form.title || '').trim(),
+      slug: String(form.slug || '').trim(),
+      subtitle: String(form.subtitle || '').trim(),
+      amount: Number.isFinite(Number(form.amount)) ? Number(form.amount) : 0,
+      currency: String(form.currency || 'MMK').trim(),
+      period: String(form.period || 'month').trim(),
       features: String(form.features)
         .split(/\r?\n/)
         .map((line) => line.trim())
         .filter(Boolean),
+      maxAccounts: Number.isFinite(Number(form.maxAccounts)) ? Number(form.maxAccounts) : 0,
+      maxDevices: Number.isFinite(Number(form.maxDevices)) ? Number(form.maxDevices) : 0,
+      isFeatured: Boolean(form.isFeatured),
+      badgeText: String(form.badgeText || '').trim(),
+      buttonText: String(form.buttonText || 'Choose plan').trim(),
+      buttonVariant: form.buttonVariant || 'outline',
+      sortOrder: Number.isFinite(Number(form.sortOrder)) ? Number(form.sortOrder) : 0,
+      active: Boolean(form.active),
     };
     if (!payload.title || !payload.slug) {
       setError('Title and slug are required');
@@ -181,27 +214,28 @@ export function AdminPlans() {
         }
       >
         <form id="plan-form" onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
-          <Input label="Title" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
-          <Input label="Slug" value={form.slug} onChange={(e) => setForm({ ...form, slug: e.target.value })} placeholder="basic" />
-          <Input label="Subtitle" className="sm:col-span-2" value={form.subtitle} onChange={(e) => setForm({ ...form, subtitle: e.target.value })} />
-          <Input label="Amount" type="number" min="0" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} />
-          <Input label="Currency" value={form.currency} onChange={(e) => setForm({ ...form, currency: e.target.value })} />
-          <Input label="Period" value={form.period} onChange={(e) => setForm({ ...form, period: e.target.value })} />
-          <Input label="Max accounts (0 = unlimited)" type="number" min="0" value={form.maxAccounts} onChange={(e) => setForm({ ...form, maxAccounts: e.target.value })} />
-          <Input label="Max devices" type="number" min="0" value={form.maxDevices} onChange={(e) => setForm({ ...form, maxDevices: e.target.value })} />
-          <Input label="Badge text" value={form.badgeText} onChange={(e) => setForm({ ...form, badgeText: e.target.value })} />
-          <Input label="Button text" value={form.buttonText} onChange={(e) => setForm({ ...form, buttonText: e.target.value })} />
-          <Select label="Button variant" value={form.buttonVariant} onChange={(e) => setForm({ ...form, buttonVariant: e.target.value })}>
+          <Input label="Title" error={fieldErrors.title} value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
+          <Input label="Slug" error={fieldErrors.slug} value={form.slug} onChange={(e) => setForm({ ...form, slug: e.target.value })} placeholder="basic" />
+          <Input label="Subtitle" className="sm:col-span-2" error={fieldErrors.subtitle} value={form.subtitle} onChange={(e) => setForm({ ...form, subtitle: e.target.value })} />
+          <Input label="Amount" type="number" min="0" error={fieldErrors.amount} value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} />
+          <Input label="Currency" error={fieldErrors.currency} value={form.currency} onChange={(e) => setForm({ ...form, currency: e.target.value })} />
+          <Input label="Period" error={fieldErrors.period} value={form.period} onChange={(e) => setForm({ ...form, period: e.target.value })} />
+          <Input label="Max accounts (0 = unlimited)" type="number" min="0" error={fieldErrors.maxAccounts} value={form.maxAccounts} onChange={(e) => setForm({ ...form, maxAccounts: e.target.value })} />
+          <Input label="Max devices" type="number" min="0" error={fieldErrors.maxDevices} value={form.maxDevices} onChange={(e) => setForm({ ...form, maxDevices: e.target.value })} />
+          <Input label="Badge text" error={fieldErrors.badgeText} value={form.badgeText} onChange={(e) => setForm({ ...form, badgeText: e.target.value })} />
+          <Input label="Button text" error={fieldErrors.buttonText} value={form.buttonText} onChange={(e) => setForm({ ...form, buttonText: e.target.value })} />
+          <Select label="Button variant" error={fieldErrors.buttonVariant} value={form.buttonVariant} onChange={(e) => setForm({ ...form, buttonVariant: e.target.value })}>
             <option value="outline">Outline</option>
             <option value="primary">Primary</option>
             <option value="success">Success</option>
           </Select>
-          <Input label="Sort order" type="number" value={form.sortOrder} onChange={(e) => setForm({ ...form, sortOrder: e.target.value })} />
+          <Input label="Sort order" type="number" error={fieldErrors.sortOrder} value={form.sortOrder} onChange={(e) => setForm({ ...form, sortOrder: e.target.value })} />
           <Textarea
             label="Features (one per line)"
             className="sm:col-span-2"
             rows={5}
             value={form.features}
+            error={fieldErrors.features}
             onChange={(e) => setForm({ ...form, features: e.target.value })}
           />
           <div className="flex flex-wrap gap-4 sm:col-span-2">

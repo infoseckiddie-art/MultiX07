@@ -9,6 +9,7 @@ import {
 } from '../../controllers/userController.js';
 import { requireAuth } from '../../middlewares/auth.js';
 import { validate } from '../../middlewares/validate.js';
+import { asyncHandler } from '../../utils/asyncHandler.js';
 import {
   updateProfileBodySchema,
   changePasswordBodySchema,
@@ -21,11 +22,11 @@ import { otpLimiter, otpVerifyLimiter } from '../../middlewares/rateLimit.js';
 const router = Router();
 
 router.use(requireAuth);
-router.patch('/me', validate({ body: updateProfileBodySchema }), updateProfile);
-router.patch('/me/password', validate({ body: changePasswordBodySchema }), changePassword);
-router.post('/me/email/request-otp', otpLimiter, validate({ body: changeEmailRequestBodySchema }), requestEmailChange);
-router.post('/me/email/verify', otpVerifyLimiter, validate({ body: changeEmailVerifyBodySchema }), verifyEmailChange);
-router.get('/me/sessions', getSessions);
-router.delete('/me/sessions/:id', validate({ params: idParamsSchema }), deleteSession);
+router.patch('/me', validate({ body: updateProfileBodySchema }), asyncHandler(updateProfile));
+router.patch('/me/password', validate({ body: changePasswordBodySchema }), asyncHandler(changePassword));
+router.post('/me/email/request-otp', otpLimiter, validate({ body: changeEmailRequestBodySchema }), asyncHandler(requestEmailChange));
+router.post('/me/email/verify', otpVerifyLimiter, validate({ body: changeEmailVerifyBodySchema }), asyncHandler(verifyEmailChange));
+router.get('/me/sessions', asyncHandler(getSessions));
+router.delete('/me/sessions/:id', validate({ params: idParamsSchema }), asyncHandler(deleteSession));
 
 export default router;

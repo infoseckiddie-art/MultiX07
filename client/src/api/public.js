@@ -9,4 +9,5 @@ export const publicApi = {
   trackDownloadInterest: (id) => api.post(`/releases/${id}/download-interest`),
   feedback: (payload) => api.post('/feedback', payload),
   health: () => api.get('/health'),
+  landing: () => api.get('/landing'),
 };

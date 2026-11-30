@@ -26,6 +26,7 @@ const items = [
   { to: ADMIN_PATH, label: 'Dashboard', icon: LayoutDashboard, end: true },
   { to: `${ADMIN_PATH}/users`, label: 'Users', icon: UsersRound },
   { to: `${ADMIN_PATH}/plans`, label: 'Pricing plans', icon: CircleDollarSign },
+  { to: `${ADMIN_PATH}/landing`, label: 'Landing Page', icon: LayoutDashboard },
   { to: `${ADMIN_PATH}/invite-codes`, label: 'Invite codes', icon: Ticket },
   { to: `${ADMIN_PATH}/ads`, label: 'Ads & promos', icon: Megaphone },
   { to: `${ADMIN_PATH}/feedback`, label: 'Feedback', icon: MessageSquareText },
