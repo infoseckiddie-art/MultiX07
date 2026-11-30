@@ -16,6 +16,7 @@ import {
   DiscordIcon,
   XIcon,
 } from '../../components/BrandIcons.jsx';
+import { ConfirmDialog, Modal } from '../../components/Modal.jsx';
 
 function platformIconFor(url = '') {
   const value = url.toLowerCase();

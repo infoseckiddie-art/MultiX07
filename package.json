@@ -10,6 +10,9 @@
   "scripts": {
     "install:all": "npm install",
     "dev": "concurrently -n api,web -c cyan,magenta \"npm run dev -w server\" \"npm run dev -w client\"",
+    "dev:local": "npm run mongo:start && npm run dev",
+    "mongo:start": "mkdir -p .mongo-data && .mongo-bin/mongodb-linux-x86_64-ubuntu2204-7.0.24/bin/mongod --dbpath .mongo-data --bind_ip 127.0.0.1 --port 27017 --logpath .mongo-data/mongod.log --fork",
+    "mongo:stop": ".mongo-bin/mongodb-linux-x86_64-ubuntu2204-7.0.24/bin/mongod --dbpath .mongo-data --shutdown",
     "build": "npm run build -w client",
     "start": "npm run start -w server",
     "seed": "npm run seed -w server",

@@ -10,7 +10,6 @@ import {
   Gauge,
   Layers,
   LockKeyhole,
-  Monitor,
   Rocket,
   ShieldCheck,
   Sparkles,
@@ -244,24 +243,6 @@ export function Landing() {
                     </div>
                   </div>
                 </div>
-              </div>
-              <div className="mt-10 grid gap-4 sm:grid-cols-1">
-                {[
-                  { icon: Monitor, label: 'Windows 10 / 11', detail: 'Optimised desktop client' },
-                ].map((item) => {
-                  const Icon = item.icon;
-                  return (
-                    <Card key={item.label} className="flex items-center gap-4">
-                      <div className="rounded-xl bg-accent-soft p-3 text-accent-strong dark:text-accent">
-                        <Icon className="h-5 w-5" />
-                      </div>
-                      <div>
-                        <p className="text-sm font-semibold text-ink">{item.label}</p>
-                        <p className="text-xs text-muted">{item.detail}</p>
-                      </div>
-                    </Card>
-                  );
-                })}
               </div>
             </div>
           </section>

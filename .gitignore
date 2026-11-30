@@ -9,6 +9,7 @@ coverage/
 server/.cache/
 
 .mongo-data/
+.mongo-bin/
 
 server/storage/releases/
 storage/releases/
