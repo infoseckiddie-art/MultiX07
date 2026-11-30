@@ -35,7 +35,8 @@ export function DownloadPage() {
   });
 
   return (
-    <div className="mx-auto w-full max-w-5xl px-4 py-12 sm:px-6 lg:px-8">
+    <div className="relative mx-auto w-full max-w-5xl px-4 py-12 sm:px-6 lg:px-8">
+      <div className="pointer-events-none absolute inset-0 -z-10 bg-aurora-soft opacity-60" />
       <PageHeader
         eyebrow="Download"
         title="MultiX 07 desktop client"

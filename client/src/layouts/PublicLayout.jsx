@@ -20,7 +20,7 @@ export function PublicLayout() {
 
   return (
     <div className="flex min-h-screen flex-col">
-      <header className="sticky top-0 z-50 border-b border-line/80 bg-canvas/85 backdrop-blur-md">
+      <header className="sticky top-0 z-50 glass-nav">
         <div className="mx-auto flex h-16 w-full max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
           <Logo />
           <nav className="hidden items-center gap-1 lg:flex" aria-label="Main navigation">
@@ -104,7 +104,7 @@ export function PublicLayout() {
         <Outlet />
       </main>
 
-      <footer className="border-t border-line bg-surface/60">
+      <footer className="border-t border-line bg-surface/70 backdrop-blur">
         <div className="mx-auto grid w-full max-w-7xl gap-8 px-4 py-12 sm:px-6 md:grid-cols-4 lg:px-8">
           <div className="md:col-span-2">
             <Logo />

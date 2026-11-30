@@ -10,7 +10,7 @@ const variants = {
 
 const sizes = {
   sm: 'px-3 py-1.5 text-xs',
-  md: '',
+  md: undefined,
   lg: 'px-5 py-3 text-base',
 };
 
@@ -108,8 +108,8 @@ export function Card({ variant = 'default', accent = 'neutral', interactive = fa
     interactive: 'surface-card',
   };
   const accentMap = {
-    neutral: { tint: 'rgba(148,163,184,0.08)', border: 'rgba(148,163,184,0.25)' },
-    brand: { tint: 'rgba(37,99,235,0.10)', border: 'rgba(37,99,235,0.28)' },
+    neutral: { tint: 'rgba(148,163,184,0.08)', border: 'rgba(148,163,184,0.22)' },
+    brand: { tint: 'rgba(79,70,229,0.10)', border: 'rgba(79,70,229,0.28)' },
     indigo: { tint: 'rgba(79,70,229,0.10)', border: 'rgba(79,70,229,0.28)' },
     sky: { tint: 'rgba(14,165,233,0.10)', border: 'rgba(14,165,233,0.28)' },
     emerald: { tint: 'rgba(16,185,129,0.10)', border: 'rgba(16,185,129,0.28)' },
@@ -141,22 +141,29 @@ export function Card({ variant = 'default', accent = 'neutral', interactive = fa
 export function IconBadge({ icon: Icon, tone = 'accent', className }) {
   const tones = {
     accent: 'bg-accent-soft text-accent-strong dark:text-accent',
+    brand: 'bg-brand/10 text-brand',
+    indigo: 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400',
+    sky: 'bg-sky-500/10 text-sky-600 dark:text-sky-400',
+    emerald: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
+    violet: 'bg-violet-500/10 text-violet-600 dark:text-violet-400',
+    amber: 'bg-amber-500/10 text-amber-600 dark:text-amber-400',
+    rose: 'bg-rose-500/10 text-rose-600 dark:text-rose-400',
     success: 'bg-success/10 text-success',
     warning: 'bg-warning/10 text-warning',
     danger: 'bg-danger/10 text-danger',
     info: 'bg-info/10 text-info',
   };
-  return (
-    <span
-      className={cn(
-        'inline-flex h-11 w-11 items-center justify-center rounded-2xl shadow-soft transition-transform duration-300 ease-smooth group-hover:scale-105',
-        tones[tone] || tones.accent,
-        className
-      )}
-    >
-      {Icon ? <Icon className="h-5 w-5" /> : null}
-    </span>
-  );
+    return (
+      <span
+        className={cn(
+          'inline-flex h-11 w-11 items-center justify-center rounded-[0.85rem] shadow-soft transition-transform duration-300 ease-smooth group-hover:scale-105 ring-1 ring-inset ring-white/40 dark:ring-white/5',
+          tones[tone] || tones.accent,
+          className
+        )}
+      >
+        {Icon ? <Icon className="h-5 w-5" /> : null}
+      </span>
+    );
 }
 
 export function Badge({ tone = 'default', className, children }) {
@@ -190,15 +197,15 @@ export function Skeleton({ className }) {
 
 export function SectionHeader({ eyebrow, title, description, actions, className }) {
   return (
-    <div className={cn('mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between', className)}>
+    <div className={cn('mb-8 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between', className)}>
       <div>
         {eyebrow ? (
-          <p className="mb-1 text-xs font-semibold uppercase tracking-[0.18em] text-accent-strong dark:text-accent">
+          <p className="mb-2 text-xs font-semibold uppercase tracking-[0.22em] text-accent-strong dark:text-accent">
             {eyebrow}
           </p>
         ) : null}
-        <h2 className="text-2xl font-bold tracking-tight text-ink sm:text-3xl">{title}</h2>
-        {description ? <p className="mt-2 max-w-2xl text-sm leading-6 text-muted">{description}</p> : null}
+        <h2 className="text-2xl font-bold tracking-[-0.02em] text-ink sm:text-3xl">{title}</h2>
+        {description ? <p className="mt-2 max-w-2xl text-sm leading-7 text-muted">{description}</p> : null}
       </div>
       {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
     </div>
@@ -206,15 +213,15 @@ export function SectionHeader({ eyebrow, title, description, actions, className 
 }
 export function PageHeader({ title, description, actions, eyebrow }) {
   return (
-    <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+    <div className="mb-8 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
       <div>
         {eyebrow ? (
-          <p className="mb-1 text-xs font-semibold uppercase tracking-[0.18em] text-accent-strong dark:text-accent">
+          <p className="mb-2 text-xs font-semibold uppercase tracking-[0.22em] text-accent-strong dark:text-accent">
             {eyebrow}
           </p>
         ) : null}
-        <h1 className="text-2xl font-bold tracking-tight text-ink sm:text-3xl">{title}</h1>
-        {description ? <p className="mt-2 max-w-2xl text-sm leading-6 text-muted">{description}</p> : null}
+        <h1 className="text-2xl font-bold tracking-[-0.02em] text-ink sm:text-3xl">{title}</h1>
+        {description ? <p className="mt-2 max-w-2xl text-sm leading-7 text-muted">{description}</p> : null}
       </div>
       {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
     </div>
@@ -236,29 +243,17 @@ export function EmptyState({ icon: Icon, title, description, action }) {
   );
 }
 
-export function StatCard({ label, value, icon: Icon, hint, tone = 'accent' }) {
+export function StatCard({ label, value, icon: Icon, hint, tone = 'accent', accent }) {
+  const resolvedTone = accent || tone;
   return (
     <Card className="transition-all duration-300 ease-smooth hover:-translate-y-0.5 hover:shadow-lift">
       <div className="flex items-start justify-between gap-4">
-        <div>
+        <div className="min-w-0">
           <p className="text-xs font-semibold uppercase tracking-wider text-muted">{label}</p>
-          <p className="mt-2 text-3xl font-bold tracking-tight text-ink">{value}</p>
+          <p className="mt-2 text-3xl font-bold tracking-tight text-ink tabular-nums">{value}</p>
           {hint ? <p className="mt-1 text-xs text-muted">{hint}</p> : null}
         </div>
-        {Icon ? (
-          <div
-            className={cn(
-              'rounded-xl p-2.5',
-               tone === 'accent' && 'bg-accent-soft text-accent-strong dark:text-accent',
-               tone === 'success' && 'bg-success/10 text-success',
-               tone === 'warning' && 'bg-warning/10 text-warning',
-               tone === 'danger' && 'bg-danger/10 text-danger',
-               tone === 'info' && 'bg-info/10 text-info'
-             )}
-          >
-            <Icon className="h-5 w-5" />
-          </div>
-        ) : null}
+        {Icon ? <IconBadge icon={Icon} tone={resolvedTone} className="h-11 w-11 shrink-0 rounded-2xl" /> : null}
       </div>
     </Card>
   );

@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { authApi, adminAuthApi } from '../api/auth.js';
 import { setAccessToken } from '../api/client.js';
+import { ADMIN_PATH } from '../config.js';
 
 const AuthContext = createContext(null);
 
@@ -21,17 +22,22 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     let active = true;
+    const isAdminRoute = window.location.pathname.startsWith(ADMIN_PATH);
     (async () => {
       try {
         const { data } = await authApi.refresh();
         if (active) applySession(data.data);
       } catch {
-        try {
-          const { data } = await adminAuthApi.refresh();
-          if (active) applySession(data.data);
-        } catch {
-          if (active) clearSession();
+        if (isAdminRoute) {
+          try {
+            const { data } = await adminAuthApi.refresh();
+            if (active) applySession(data.data);
+            return;
+          } catch {
+            // fall through
+          }
         }
+        if (active) clearSession();
       } finally {
         if (active) setInitializing(false);
       }
@@ -69,7 +75,10 @@ export function AuthProvider({ children }) {
   );
 
   const logout = useCallback(async () => {
-    await Promise.allSettled([authApi.logout(), adminAuthApi.logout()]);
+    const isAdminRoute = window.location.pathname.startsWith(ADMIN_PATH);
+    const calls = [authApi.logout()];
+    if (isAdminRoute) calls.push(adminAuthApi.logout());
+    await Promise.allSettled(calls);
     clearSession();
   }, [clearSession]);
 

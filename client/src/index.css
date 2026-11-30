@@ -3,19 +3,20 @@
 @tailwind utilities;
 
 :root {
-  --canvas: 247 249 252;
+  --canvas: 243 246 251;
   --surface: 255 255 255;
-  --elevated: 241 245 251;
-  --surface-hover: 232 238 247;
-  --line: 220 229 242;
-  --ink: 15 23 42;
+  --elevated: 235 240 248;
+  --surface-hover: 224 231 244;
+  --line: 214 223 238;
+  --ink: 11 18 32;
   --muted: 71 85 105;
-  --accent: 37 99 235;
-  --accent-strong: 29 78 216;
-  --accent-soft: 219 234 254;
-  --secondary: 6 182 212;
-  --secondary-soft: 207 250 254;
-  --brand: 30 58 138;
+  --accent: 79 70 229;
+  --accent-strong: 67 56 202;
+  --accent-soft: 238 242 255;
+  --secondary: 14 165 233;
+  --secondary-soft: 224 242 254;
+  --brand: 67 56 202;
+  --violet: 139 92 246;
   --success: 16 185 129;
   --warning: 245 158 11;
   --danger: 244 63 94;
@@ -23,19 +24,20 @@
 }
 
 .dark {
-  --canvas: 9 14 26;
-  --surface: 17 24 39;
-  --elevated: 21 31 51;
+  --canvas: 8 12 22;
+  --surface: 15 22 38;
+  --elevated: 21 31 52;
   --surface-hover: 28 41 66;
-  --line: 51 65 85;
+  --line: 30 41 59;
   --ink: 248 250 252;
   --muted: 148 163 184;
-  --accent: 56 189 248;
-  --accent-strong: 125 211 252;
-  --accent-soft: 8 47 73;
-  --secondary: 34 211 238;
+  --accent: 129 140 248;
+  --accent-strong: 165 180 252;
+  --accent-soft: 30 27 75;
+  --secondary: 56 189 248;
   --secondary-soft: 8 47 73;
-  --brand: 96 165 250;
+  --brand: 129 140 248;
+  --violet: 167 139 250;
   --success: 52 211 153;
   --warning: 251 191 36;
   --danger: 248 113 113;
@@ -54,18 +56,21 @@
   body {
     @apply bg-canvas font-sans text-ink antialiased leading-relaxed;
     min-height: 100vh;
-    background-image: radial-gradient(
-      1200px 600px at 80% -10%,
-      rgb(var(--accent) / 0.08),
-      transparent 60%
-    );
+    background-image: radial-gradient(1200px 600px at 15% -10%, rgb(var(--accent) / 0.16), transparent 60%),
+      radial-gradient(900px 500px at 85% 0%, rgb(var(--secondary) / 0.12), transparent 60%),
+      radial-gradient(700px 400px at 50% 100%, rgb(var(--violet) / 0.08), transparent 60%);
     transition:
       background-color 0.45s cubic-bezier(0.16, 1, 0.3, 1),
       color 0.45s cubic-bezier(0.16, 1, 0.3, 1);
   }
 
+  .dark body {
+    background-image: radial-gradient(1200px 600px at 15% -10%, rgb(var(--accent) / 0.12), transparent 60%),
+      radial-gradient(900px 500px at 85% 0%, rgb(var(--secondary) / 0.08), transparent 60%);
+  }
+
   ::selection {
-    background: rgb(var(--accent) / 0.25);
+    background: rgb(var(--accent) / 0.28);
     color: rgb(var(--ink));
   }
 
@@ -98,8 +103,25 @@
 }
 
 @layer components {
+  .surface-card {
+    @apply relative overflow-hidden rounded-2xl border border-line bg-surface shadow-soft transition-all duration-300 ease-smooth;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 16px 40px -16px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  }
+  .dark .surface-card {
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 16px 40px -16px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  }
+
+  .surface-card::before {
+    content: '';
+    @apply pointer-events-none absolute inset-x-0 top-0 h-px;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.9), transparent);
+  }
+  .dark .surface-card::before {
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.12), transparent);
+  }
+
   .surface-tint {
-    background-image: radial-gradient(120px 120px at 100% 0%, var(--card-tint, rgba(37, 99, 235, 0.1)), transparent 70%);
+    background-image: radial-gradient(120px 120px at 100% 0%, var(--card-tint, rgba(79, 70, 229, 0.1)), transparent 70%);
   }
 
   .btn {
@@ -111,7 +133,10 @@
   }
 
   .btn-primary {
-    @apply btn bg-gradient-to-b from-accent to-accent-strong text-white shadow-soft hover:-translate-y-0.5 hover:shadow-lift dark:text-slate-950;
+    @apply btn bg-gradient-to-b from-accent to-accent-strong text-white shadow-soft hover:-translate-y-0.5 hover:shadow-lift;
+  }
+  .dark .btn-primary {
+    @apply text-slate-950;
   }
 
   .btn-outline {
@@ -124,6 +149,9 @@
 
   .btn-danger {
     @apply btn bg-danger text-white hover:-translate-y-0.5 hover:opacity-90;
+  }
+  .dark .btn-danger {
+    @apply text-slate-950;
   }
 
   .input {
@@ -143,7 +171,7 @@
   }
 
   .table-wrap {
-    @apply overflow-x-auto rounded-2xl border border-line bg-surface;
+    @apply overflow-x-auto rounded-2xl border border-line bg-surface shadow-soft;
   }
 
   .table {
@@ -168,7 +196,7 @@
 
   .skeleton::after {
     content: '';
-    @apply absolute inset-0 -translate-x-full animate-shimmer bg-gradient-to-r from-transparent via-white/40 to-transparent dark:via-white/5;
+    @apply absolute inset-0 -translate-x-full animate-shimmer bg-gradient-to-r from-transparent via-white/50 to-transparent dark:via-white/5;
   }
 
   .nav-link {
@@ -200,6 +228,11 @@
   .prose-mx code {
     @apply rounded bg-elevated px-1.5 py-0.5 text-sm text-ink;
   }
+
+  .glass-nav {
+    @apply border-b border-line/70 bg-canvas/75 backdrop-blur-xl;
+  }
+
 }
 
 @media (prefers-reduced-motion: reduce) {

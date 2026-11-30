@@ -24,7 +24,8 @@ export function AdminDashboard() {
   });
 
   return (
-    <div>
+    <div className="relative">
+      <div className="pointer-events-none absolute inset-0 -z-10 bg-aurora-soft opacity-60" />
       <PageHeader
         eyebrow="Operations"
         title="Admin dashboard"

@@ -38,10 +38,10 @@ export function DashboardLayout() {
   return (
     <div className="min-h-screen bg-canvas">
       <aside
-        className={cn(
-          'fixed inset-y-0 left-0 z-50 w-72 border-r border-line bg-surface p-4 transition-transform duration-300 ease-smooth lg:translate-x-0',
-          open ? 'translate-x-0' : '-translate-x-full'
-        )}
+         className={cn(
+           'fixed inset-y-0 left-0 z-50 w-72 border-r border-line bg-elevated/70 p-4 backdrop-blur-xl transition-transform duration-300 ease-smooth lg:translate-x-0',
+           open ? 'translate-x-0' : '-translate-x-full'
+         )}
       >
         <div className="flex items-center justify-between">
           <Logo compact />
@@ -66,8 +66,8 @@ export function DashboardLayout() {
                 onClick={() => setOpen(false)}
                 className={({ isActive }) =>
                   cn(
-                    'flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-muted transition-all duration-300 ease-smooth hover:bg-elevated hover:text-ink',
-                    isActive && 'bg-accent-soft text-accent-strong dark:text-accent'
+                     'flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-muted transition-all duration-300 ease-smooth hover:bg-surface hover:text-ink',
+                     isActive && 'bg-accent text-white shadow-brand dark:text-slate-950'
                   )
                 }
               >
@@ -114,7 +114,7 @@ export function DashboardLayout() {
       ) : null}
 
       <div className="lg:pl-72">
-        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-3 border-b border-line bg-canvas/85 px-4 backdrop-blur-md sm:px-6">
+        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-3 glass-nav px-4 sm:px-6">
           <div className="flex items-center gap-2">
             <button
               type="button"

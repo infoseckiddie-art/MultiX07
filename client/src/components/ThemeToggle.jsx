@@ -13,7 +13,7 @@ export function ThemeToggle({ className }) {
   return (
     <div
       className={cn(
-        'inline-flex items-center gap-1 rounded-xl border border-line bg-surface p-1 shadow-sm',
+        'inline-flex items-center gap-1 rounded-full border border-line bg-surface/80 p-1 shadow-soft backdrop-blur',
         className
       )}
       role="group"

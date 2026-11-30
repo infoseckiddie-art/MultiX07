@@ -93,10 +93,17 @@ const releases = [
   },
 ];
 
+const forceAdminUpdate =
+  process.argv.includes('--update-admin') || process.env.SEED_FORCE_ADMIN_UPDATE === 'true';
+
 async function seedAdmin() {
   const passwordHash = await bcrypt.hash(env.SEED_ADMIN_PASSWORD, 12);
-  let user = await User.findOne({ $or: [{ email: env.SEED_ADMIN_EMAIL }, { username: env.SEED_ADMIN_USERNAME }] });
-  if (!user) {
+  const existing = await User.findOne({
+    $or: [{ email: env.SEED_ADMIN_EMAIL }, { username: env.SEED_ADMIN_USERNAME }],
+  });
+
+  if (!existing) {
+    let user = null;
     for (let i = 0; i < 5; i += 1) {
       try {
         user = await User.create({
@@ -119,13 +126,24 @@ async function seedAdmin() {
         throw error;
       }
     }
+    if (!user) throw new Error('Could not seed admin user');
+    logger.info({ email: user.email }, 'Admin user created');
+    return;
   }
-  if (!user) throw new Error('Could not seed admin user');
-  user.role = 'admin';
-  user.emailVerified = true;
-  user.passwordHash = passwordHash;
-  await user.save();
-  logger.info({ email: user.email }, 'Admin user ready');
+
+  if (!forceAdminUpdate) {
+    logger.info({ email: existing.email }, 'Admin user already exists; skipped (use --update-admin or SEED_FORCE_ADMIN_UPDATE=true to update)');
+    return;
+  }
+
+  existing.username = env.SEED_ADMIN_USERNAME;
+  existing.email = env.SEED_ADMIN_EMAIL;
+  existing.passwordHash = passwordHash;
+  existing.role = 'admin';
+  existing.emailVerified = true;
+  existing.emailVerifiedAt = existing.emailVerifiedAt || new Date();
+  await existing.save();
+  logger.info({ email: existing.email }, 'Admin user updated');
 }
 
 async function seedDemoUser() {
@@ -152,7 +170,8 @@ async function seedDemoUser() {
 }
 
 async function run() {
-  await connectDb();
+  const connection = await connectDb();
+  logger.info({ db: connection.name }, 'Seeding MongoDB database');
 
   for (const plan of plans) {
     await Plan.updateOne({ slug: plan.slug }, { $set: plan }, { upsert: true });

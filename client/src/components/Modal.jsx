@@ -49,7 +49,7 @@ export function Modal({ open, onClose, title, description, children, footer, siz
             aria-modal="true"
             aria-label={title}
             className={cn(
-              'surface-card max-h-[92vh] w-full overflow-y-auto rounded-b-none p-5 sm:rounded-2xl sm:p-6',
+              'surface-card max-h-[92vh] w-full overflow-y-auto rounded-b-none p-6 sm:rounded-3xl sm:p-7 shadow-lift',
               widths[size] || widths.md
             )}
             initial={{ opacity: 0, y: 24, scale: 0.98 }}

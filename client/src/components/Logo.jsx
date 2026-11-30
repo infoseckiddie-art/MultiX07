@@ -9,7 +9,7 @@ export function Logo({ className, showText = true, compact = false }) {
         alt=""
         width={compact ? 28 : 36}
         height={compact ? 28 : 36}
-        className="rounded-lg shadow-soft"
+        className="rounded-xl shadow-soft ring-1 ring-line/60"
       />
       {showText ? (
         <span className="text-lg font-bold tracking-tight text-ink">

@@ -126,7 +126,8 @@ export function Landing() {
   return (
     <div>
       <section className="relative overflow-hidden">
-        <div className="absolute inset-0 -z-10 bg-[radial-gradient(800px_400px_at_50%_-10%,rgb(var(--accent)/0.16),transparent_70%)]" />
+        <div className="pointer-events-none absolute inset-0 -z-10 bg-aurora" />
+        <div className="pointer-events-none absolute inset-x-0 top-0 -z-10 h-[480px] bg-gradient-to-b from-accent-soft/40 via-transparent to-transparent dark:from-accent-soft/20" />
         <div className="mx-auto w-full max-w-7xl px-4 pb-16 pt-16 sm:px-6 sm:pt-24 lg:px-8">
           <div className="mx-auto max-w-3xl text-center">
             <Badge tone="accent" className="mb-5">
@@ -177,7 +178,90 @@ export function Landing() {
             </div>
           </div>
 
-          <div className="mt-14 grid gap-4 sm:grid-cols-3">
+          <div className="mt-14">
+            <div className="mx-auto max-w-4xl overflow-hidden rounded-3xl border border-line bg-surface shadow-lift ring-1 ring-white/40 dark:ring-white/5">
+              <div className="flex items-center gap-2 border-b border-line bg-elevated/60 px-4 py-3">
+                <span className="h-3 w-3 rounded-full bg-danger/70" />
+                <span className="h-3 w-3 rounded-full bg-warning/70" />
+                <span className="h-3 w-3 rounded-full bg-success/70" />
+                <span className="ml-3 text-xs font-medium text-muted">MultiX Workspace · Telegram</span>
+                <span className="ml-auto rounded-full border border-line bg-surface px-2 py-0.5 text-[10px] font-semibold text-muted">
+                  Isolated
+                </span>
+              </div>
+              <div className="grid gap-0 sm:grid-cols-[220px_1fr]">
+                <aside className="border-b border-line bg-elevated/40 p-4 sm:border-b-0 sm:border-r">
+                  <p className="mb-3 text-[10px] font-semibold uppercase tracking-[0.2em] text-muted">Accounts</p>
+                  <div className="space-y-2">
+                    {['Work Account', 'Client Support', 'Personal'].map((label, index) => (
+                      <div
+                        key={label}
+                        className={cn(
+                          'flex items-center gap-2 rounded-xl px-3 py-2 text-sm',
+                          index === 0
+                            ? 'bg-accent text-white shadow-brand dark:text-slate-950'
+                            : 'text-ink hover:bg-surface'
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            'h-2 w-2 rounded-full',
+                            index === 0 ? 'bg-white' : 'bg-success'
+                          )}
+                        />
+                        {label}
+                      </div>
+                    ))}
+                  </div>
+                  <div className="mt-6 rounded-xl border border-line bg-surface p-3">
+                    <p className="text-[10px] font-semibold uppercase tracking-wider text-muted">Switching</p>
+                    <div className="mt-2 flex gap-1.5">
+                      {['⌘', '1', '⌘', '2'].map((key, i) => (
+                        <kbd
+                          key={i}
+                          className="rounded-md border border-line bg-elevated px-1.5 py-0.5 text-[10px] font-semibold text-ink"
+                        >
+                          {key}
+                        </kbd>
+                      ))}
+                    </div>
+                  </div>
+                </aside>
+                <div className="bg-surface p-5">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <TelegramIcon className="h-6 w-6" />
+                      <span className="text-sm font-semibold text-ink">Telegram · Work Account</span>
+                    </div>
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-success/30 bg-success/10 px-2 py-0.5 text-[10px] font-semibold text-success">
+                      <span className="h-1.5 w-1.5 rounded-full bg-success" /> Active
+                    </span>
+                  </div>
+                  <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                    {['Inbox', 'Saved messages', 'Channel updates', 'Draft replies'].map((item) => (
+                      <div
+                        key={item}
+                        className="rounded-xl border border-line bg-elevated/50 px-3 py-3 text-sm text-ink"
+                      >
+                        {item}
+                      </div>
+                    ))}
+                  </div>
+                  <div className="mt-4 flex flex-wrap gap-2">
+                    {['Zero cookie crossover', '1-click switch', 'Local only'].map((chip) => (
+                      <span
+                        key={chip}
+                        className="rounded-full border border-accent/20 bg-accent-soft px-2.5 py-1 text-[10px] font-semibold text-accent-strong dark:text-accent"
+                      >
+                        {chip}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div className="mt-10 grid gap-4 sm:grid-cols-3">
             {[
               { icon: Monitor, label: 'Windows 10 / 11', detail: 'Optimised desktop client' },
               { icon: Layers, label: 'Unlimited profiles', detail: 'On the Pro plan' },

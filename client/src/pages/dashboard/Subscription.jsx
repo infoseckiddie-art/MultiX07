@@ -6,7 +6,7 @@ import { userApi } from '../../api/user.js';
 import { getErrorMessage } from '../../api/client.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useToast } from '../../context/ToastContext.jsx';
-import { Badge, Button, Card, Input, PageHeader, Select, Skeleton } from '../../components/ui.jsx';
+import { Badge, Button, Card, Input, PageHeader, Skeleton } from '../../components/ui.jsx';
 import { Modal } from '../../components/Modal.jsx';
 import { daysLeft, formatCurrency, formatDate } from '../../utils/format.js';
 import { cn } from '../../utils/cn.js';
@@ -225,17 +225,30 @@ export function Subscription() {
             onChange={(event) => setCode(event.target.value.toUpperCase())}
             autoComplete="off"
           />
-          <Select
-            label="Duration"
-            value={durationMonths}
-            onChange={(event) => setDurationMonths(Number(event.target.value))}
-          >
-            {durations.map((duration) => (
-              <option key={duration.months} value={duration.months}>
-                {duration.label}
-              </option>
-            ))}
-          </Select>
+          <div>
+            <span className="label">Duration</span>
+            <div className="flex flex-wrap gap-2">
+              {durations.map((duration) => {
+                const active = durationMonths === duration.months;
+                return (
+                  <button
+                    key={duration.months}
+                    type="button"
+                    onClick={() => setDurationMonths(duration.months)}
+                    className={cn(
+                      'rounded-full border px-4 py-1.5 text-xs font-semibold transition-all duration-300 ease-smooth',
+                      active
+                        ? 'border-accent/40 bg-accent-soft text-accent-strong dark:text-accent'
+                        : 'border-line bg-surface text-muted hover:bg-surface-hover hover:text-ink'
+                    )}
+                    aria-pressed={active}
+                  >
+                    {duration.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
           {error ? (
             <p className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-sm text-danger">
               {error}
