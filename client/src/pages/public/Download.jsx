@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Bell, Download, ExternalLink, Monitor, ShieldCheck } from 'lucide-react';
+import { Bell, Check, Copy, Download, ExternalLink, Monitor, ShieldCheck } from 'lucide-react';
 import { publicApi } from '../../api/public.js';
-import { getErrorMessage } from '../../api/client.js';
+import { getErrorMessage, resolveApiUrl } from '../../api/client.js';
 import { useToast } from '../../context/ToastContext.jsx';
 import { Badge, Button, Card, Input, PageHeader, Skeleton } from '../../components/ui.jsx';
 import { formatDate, formatBytes } from '../../utils/format.js';
@@ -11,11 +11,23 @@ import { renderMarkdown } from '../../utils/markdown.js';
 export function DownloadPage() {
   const toast = useToast();
   const [email, setEmail] = useState('');
+  const [copied, setCopied] = useState(false);
 
   const { data: release, isLoading } = useQuery({
     queryKey: ['public', 'latest-release'],
     queryFn: async () => (await publicApi.latestRelease()).data.data,
   });
+
+  const copySha = async () => {
+    try {
+      await navigator.clipboard.writeText(release.sha256);
+      setCopied(true);
+      toast.success('SHA-256 copied');
+      setTimeout(() => setCopied(false), 2000);
+    } catch (error) {
+      toast.error(getErrorMessage(error, 'Could not copy SHA-256'));
+    }
+  };
 
   const notify = useMutation({
     mutationFn: () => publicApi.notifyRelease(release._id, email),
@@ -40,7 +52,11 @@ export function DownloadPage() {
       <PageHeader
         eyebrow="Download"
         title="MultiX 07 desktop client"
-        description="The Windows build is being prepared. Join the notify list and we will email you the moment it is ready."
+        description={
+          release?.downloadAvailable
+            ? 'Download the latest Windows build directly from the official release channel.'
+            : 'The Windows build is being prepared. Join the notify list and we will email you the moment it is ready.'
+        }
       />
 
       {isLoading ? (
@@ -59,17 +75,26 @@ export function DownloadPage() {
               {release.title || `MultiX ${release.version}`}
             </h2>
             <p className="mt-1 text-sm text-muted">
-              Released {formatDate(release.releasedAt)} · {formatBytes(release.fileSize || 0)}
+              Released {formatDate(release.releasedAt || release.publishedAt || release.createdAt)} ·{' '}
+              {formatBytes(release.fileSize || 0)}
             </p>
-            {release.sha256 ? <p className="mt-2 break-all font-mono text-xs text-muted">SHA-256: {release.sha256}</p> : null}
+            {release.sha256 ? (
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <p className="break-all font-mono text-xs text-muted">SHA-256: {release.sha256}</p>
+                <Button variant="ghost" size="sm" onClick={copySha}>
+                  {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copied ? 'Copied' : 'Copy'}
+                </Button>
+              </div>
+            ) : null}
             <div
               className="prose-mx mt-5 max-w-none"
-              dangerouslySetInnerHTML={{ __html: renderMarkdown(release.notesMarkdown) }}
+              dangerouslySetInnerHTML={{ __html: renderMarkdown(release.changelog || release.notesMarkdown) }}
             />
 
             <div className="mt-6 flex flex-wrap gap-2">
               {release.downloadUrl ? (
-                <a href={release.downloadUrl} className="btn-primary">
+                <a href={resolveApiUrl(release.downloadUrl)} className="btn-primary">
                   <Download className="h-4 w-4" /> Download for Windows ({release.installerType?.toUpperCase()})
                 </a>
               ) : (
@@ -78,7 +103,7 @@ export function DownloadPage() {
                 </Button>
               )}
               {release.downloadUrl ? (
-                <a href={release.downloadUrl} target="_blank" rel="noreferrer" className="btn-ghost">
+                <a href={resolveApiUrl(release.downloadUrl)} target="_blank" rel="noreferrer" className="btn-ghost">
                   Release page <ExternalLink className="h-4 w-4" />
                 </a>
               ) : null}
@@ -97,8 +122,9 @@ export function DownloadPage() {
                 </div>
               </div>
               <p className="mt-3 text-sm leading-6 text-muted">
-                The desktop client is not distributed from this page until the build pipeline is
-                enabled. Your interest helps us prioritise the rollout.
+                {release.downloadAvailable
+                  ? 'Download the latest verified build and confirm the SHA-256 checksum after downloading.'
+                  : 'The desktop client is not distributed from this page until the build pipeline is enabled. Your interest helps us prioritise the rollout.'}
               </p>
             </Card>
 

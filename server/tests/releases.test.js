@@ -159,4 +159,52 @@ describe('releases', () => {
     expect(del.status).toBe(200);
     expect(fs.readdirSync(tmpDir)).toHaveLength(0);
   });
+
+  it('preserves local storage metadata when updating without re-uploading', async () => {
+    const token = await login();
+    const create = await request(app)
+      .post(`${prefix}/releases`)
+      .set('Authorization', `Bearer ${token}`)
+      .field('version', '5.0.0')
+      .field('installerType', 'msi')
+      .field('status', 'published')
+      .attach('installer', msiBuffer(), 'e.msi');
+    expect(create.status).toBe(201);
+    const before = create.body.data;
+
+    const patch = await request(app)
+      .patch(`${prefix}/releases/${before._id}`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ title: 'Updated title' });
+    expect(patch.status).toBe(200);
+    expect(patch.body.data.storageType).toBe('local');
+    expect(patch.body.data.fileSize).toBe(before.fileSize);
+    expect(patch.body.data.sha256).toBe(before.sha256);
+    expect(patch.body.data.storageKey).toBe(before.storageKey);
+  });
+
+  it('sanitizes the Content-Disposition filename', async () => {
+    const token = await login();
+    const create = await request(app)
+      .post(`${prefix}/releases`)
+      .set('Authorization', `Bearer ${token}`)
+      .field('version', '6.0.0')
+      .field('installerType', 'msi')
+      .field('status', 'published')
+      .attach('installer', msiBuffer(), 'f.msi');
+    expect(create.status).toBe(201);
+
+    const patch = await request(app)
+      .patch(`${prefix}/releases/${create.body.data._id}`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ downloadFileName: 'evil"\r\nInjected: 1.msi' });
+    expect(patch.status).toBe(200);
+
+    const res = await request(app).get(`/api/v1/releases/${create.body.data._id}/download`);
+    expect(res.status).toBe(200);
+    const disposition = res.headers['content-disposition'];
+    expect(disposition).toMatch(/^attachment; filename="[A-Za-z0-9._-]+"$/);
+    expect(disposition).not.toContain('\r');
+    expect(disposition).not.toContain('\n');
+  });
 });

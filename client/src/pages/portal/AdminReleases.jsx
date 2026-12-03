@@ -78,27 +78,32 @@ export function AdminReleases() {
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['admin', 'releases'] });
-    queryClient.invalidateQueries({ queryKey: ['releases'] });
-    queryClient.invalidateQueries({ queryKey: ['releases', 'latest'] });
+    queryClient.invalidateQueries({ queryKey: ['admin', 'downloads'] });
+    queryClient.invalidateQueries({ queryKey: ['public', 'releases'] });
+    queryClient.invalidateQueries({ queryKey: ['public', 'latest-release'] });
   };
 
   const save = useMutation({
     mutationFn: async (payload) => {
-      const isUpload = payload.sourceMode === 'local' && file;
-       if (isUpload) {
-         const fd = new FormData();
-         Object.entries(payload).forEach(([key, value]) => {
-           if (value !== undefined && value !== null && key !== 'sourceMode') fd.append(key, value);
-         });
-         if (file instanceof File) fd.append('installer', file);
-         fd.append('storageType', 'local');
+      const local = payload.sourceMode === 'local';
+      if (local && file) {
+        const fd = new FormData();
+        Object.entries(payload).forEach(([key, value]) => {
+          if (value !== undefined && value !== null && key !== 'sourceMode') fd.append(key, value);
+        });
+        if (file instanceof File) fd.append('installer', file);
+        fd.append('storageType', 'local');
         const config = { onUploadProgress: (e) => setProgress(Math.round((e.loaded * 100) / (e.total || 1))) };
         return editing
           ? adminApi.updateRelease(editing._id, fd, config)
           : adminApi.createRelease(fd, config);
       }
-      const jsonPayload = { ...payload, storageType: 'external' };
+      const jsonPayload = { ...payload, storageType: local ? 'local' : 'external' };
       delete jsonPayload.sourceMode;
+      if (local) {
+        delete jsonPayload.fileSize;
+        delete jsonPayload.sha256;
+      }
       return editing
         ? adminApi.updateRelease(editing._id, jsonPayload)
         : adminApi.createRelease(jsonPayload);
@@ -173,6 +178,10 @@ export function AdminReleases() {
   const submit = (event) => {
     event.preventDefault();
     setError('');
+    if (!editing && form.sourceMode === 'local' && !file) {
+      setError('Installer file is required for a new local release');
+      return;
+    }
     const payload = {
       version: form.version.trim(),
       platform: form.platform,
@@ -194,6 +203,20 @@ export function AdminReleases() {
     };
     if (form.releasedAt) payload.releasedAt = new Date(form.releasedAt).toISOString();
     save.mutate(payload);
+  };
+
+  const testDownload = async (release) => {
+    try {
+      const response = await adminApi.downloadRelease(release._id);
+      const url = URL.createObjectURL(response.data);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = release.downloadFileName || 'installer';
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (requestError) {
+      toast.error(getErrorMessage(requestError, 'Could not start the test download'));
+    }
   };
 
   const releases = releasesQuery.data || [];
@@ -239,14 +262,7 @@ export function AdminReleases() {
                   {release.changelog ? <p className="mt-2 text-sm text-muted">{release.changelog}</p> : null}
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  <Button variant="outline" size="sm" onClick={() => adminApi.downloadRelease(release._id).then((r) => {
-                    const url = URL.createObjectURL(r.data);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = release.downloadFileName || 'installer';
-                    a.click();
-                    URL.revokeObjectURL(url);
-                  })}>
+                  <Button variant="outline" size="sm" onClick={() => testDownload(release)}>
                     <Download className="h-3.5 w-3.5" /> Test download
                   </Button>
                   <Button variant="outline" size="sm" onClick={() => setLatest.mutate(release._id)}>

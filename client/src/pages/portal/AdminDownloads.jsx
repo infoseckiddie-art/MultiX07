@@ -11,6 +11,7 @@ export function AdminDownloads() {
   });
 
   const releases = data || [];
+  const totalDownloads = releases.reduce((sum, item) => sum + (item.downloadCount || 0), 0);
   const totalInterest = releases.reduce((sum, item) => sum + (item.downloadInterestCount || 0), 0);
   const totalNotifications = releases.reduce((sum, item) => sum + (item.notificationCount || 0), 0);
 
@@ -26,8 +27,9 @@ export function AdminDownloads() {
         <Skeleton className="h-64 rounded-2xl" />
       ) : (
         <>
-          <div className="mb-5 grid gap-4 sm:grid-cols-3">
+          <div className="mb-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <StatCard label="Releases" value={releases.length} icon={Download} />
+            <StatCard label="Downloads" value={totalDownloads} icon={Download} tone="accent" />
             <StatCard label="Download interest" value={totalInterest} icon={BarChart3} tone="success" />
             <StatCard label="Notify subscribers" value={totalNotifications} icon={Bell} tone="warning" />
           </div>
@@ -37,6 +39,7 @@ export function AdminDownloads() {
                 <tr>
                   <th>Release</th>
                   <th>Released</th>
+                  <th>Downloads</th>
                   <th>Interest</th>
                   <th>Notifications</th>
                   <th>Distribution</th>
@@ -50,6 +53,7 @@ export function AdminDownloads() {
                       <p className="text-xs text-muted">{release.title || 'Untitled release'}</p>
                     </td>
                     <td className="text-sm text-muted">{formatDate(release.releasedAt)}</td>
+                    <td className="text-sm font-semibold text-ink">{release.downloadCount || 0}</td>
                     <td className="text-sm font-semibold text-ink">{release.downloadInterestCount || 0}</td>
                     <td className="text-sm font-semibold text-ink">{release.notificationCount || 0}</td>
                     <td>
@@ -60,7 +64,7 @@ export function AdminDownloads() {
                   </tr>
                 ))}
                 {releases.length === 0 ? (
-                  <tr><td colSpan={5} className="py-10 text-center text-sm text-muted">No releases yet.</td></tr>
+                  <tr><td colSpan={6} className="py-10 text-center text-sm text-muted">No releases yet.</td></tr>
                 ) : null}
               </tbody>
             </table>

@@ -98,6 +98,15 @@ const boolField = z.preprocess((value) => {
 
 const semverField = z.string().trim().refine((value) => /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(value), 'Invalid SemVer version');
 
+function isBlockedExternalHost(hostname) {
+  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (host === 'localhost' || host === '::1' || host === '0.0.0.0') return true;
+  if (host.endsWith('.local')) return true;
+  if (host.startsWith('127.') || host.startsWith('169.254.')) return true;
+  if (host.startsWith('10.') || host.startsWith('192.168.')) return true;
+  return /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+}
+
 const externalUrlField = z
   .string()
   .trim()
@@ -106,9 +115,16 @@ const externalUrlField = z
     if (value === '') return true;
     try {
       const url = new URL(value);
-      if (url.protocol === 'https:') return true;
-      if (url.protocol === 'http:' && (url.hostname === 'localhost' || url.hostname === '127.0.0.1') && process.env.NODE_ENV !== 'production') return true;
-      return false;
+      const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+      if (url.protocol === 'http:') {
+        const localAllowed =
+          (host === 'localhost' || host === '127.0.0.1') && process.env.NODE_ENV !== 'production';
+        if (!localAllowed) return false;
+      } else if (url.protocol !== 'https:') {
+        return false;
+      }
+      if (process.env.NODE_ENV === 'production' && isBlockedExternalHost(url.hostname)) return false;
+      return true;
     } catch {
       return false;
     }

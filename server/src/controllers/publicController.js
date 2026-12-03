@@ -29,17 +29,37 @@ export async function listAds(_req, res) {
 
 export async function listReleases(_req, res) {
   const releases = await Release.find({ status: 'published' }).sort({ isLatest: -1, createdAt: -1 }).lean();
-  return ok(res, releases.map(({ storageKey: _storageKey, ...rest }) => rest));
+  return ok(
+    res,
+    releases.map(({ storageKey, ...release }) => {
+      const downloadAvailable = Boolean(
+        (release.storageType === 'local' && storageKey) ||
+          (release.storageType === 'external' && release.externalUrl)
+      );
+      return {
+        ...release,
+        downloadAvailable,
+        ...(downloadAvailable ? { downloadUrl: `/api/v1/releases/${release._id}/download` } : {}),
+      };
+    })
+  );
 }
 
 export async function latestRelease(req, res) {
   const platform = req.query.platform || 'windows';
   const release = await Release.findOne({ platform, status: 'published', isLatest: true }).sort({ createdAt: -1 }).lean();
   if (!release) throw notFound('No releases published yet');
-  const { storageKey: _storageKey, ...rest } = release;
+  const { storageKey, ...rest } = release;
+  const downloadAvailable = Boolean(
+    (rest.storageType === 'local' && storageKey) ||
+      (rest.storageType === 'external' && rest.externalUrl)
+  );
   return ok(res, {
     ...rest,
-    downloadUrl: `/api/v1/releases/latest/download?platform=${encodeURIComponent(platform)}`,
+    downloadAvailable,
+    ...(downloadAvailable
+      ? { downloadUrl: `/api/v1/releases/latest/download?platform=${encodeURIComponent(platform)}` }
+      : {}),
   });
 }
 

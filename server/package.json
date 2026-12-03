@@ -8,6 +8,7 @@
     "dev": "nodemon src/server.js",
     "start": "node src/server.js",
     "seed": "node src/scripts/seed.js",
+    "ensure-indexes": "node src/scripts/ensureIndexes.js",
     "import:legacy": "node src/scripts/import-legacy.js",
     "lint": "eslint .",
     "format": "prettier --write .",

@@ -3,17 +3,21 @@ import env from '../config/env.js';
 
 const skip = () => env.NODE_ENV === 'test';
 
-function make({ windowMs, max, message }) {
+function make({ windowMs, max, message, keyGenerator }) {
   return rateLimit({
     windowMs,
     max,
     standardHeaders: true,
     legacyHeaders: false,
     skip,
+    ...(keyGenerator ? { keyGenerator } : {}),
     handler: (_req, res) =>
       res.status(429).json({
         success: false,
-        error: { code: 'TOO_MANY_REQUESTS', message: message || 'Too many requests. Try again later.' },
+        error: {
+          code: 'TOO_MANY_REQUESTS',
+          message: message || 'Too many requests. Try again later.',
+        },
       }),
   });
 }
@@ -42,3 +46,9 @@ export const adminLoginLimiter = make({
   message: 'Too many admin sign-in attempts. Please wait.',
 });
 export const publicWriteLimiter = make({ windowMs: 60 * 60 * 1000, max: 30 });
+export const translateLimiter = make({
+  windowMs: 60 * 1000,
+  max: env.TRANSLATE_RATE_LIMIT_PER_MIN,
+  message: 'Too many translation requests. Please slow down and try again.',
+  keyGenerator: (req) => String(req.user?._id || req.ip),
+});

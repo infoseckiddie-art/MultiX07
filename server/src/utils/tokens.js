@@ -15,6 +15,30 @@ export function refreshTtlMs() {
   return parseDuration(env.REFRESH_TOKEN_TTL, 7 * 86400000);
 }
 
+export function desktopTtlMs() {
+  return parseDuration(env.DESKTOP_TOKEN_TTL, 30 * 86400000);
+}
+
+export function signDesktopToken(user, session) {
+  return jwt.sign(
+    {
+      sub: user._id.toString(),
+      sid: session._id.toString(),
+      jti: session.jti,
+      deviceIdHash: session.deviceIdHash,
+      type: 'desktop',
+    },
+    env.JWT_ACCESS_SECRET,
+    { expiresIn: env.DESKTOP_TOKEN_TTL }
+  );
+}
+
+export function verifyDesktopToken(token) {
+  const payload = jwt.verify(token, env.JWT_ACCESS_SECRET);
+  if (payload.type !== 'desktop') throw new jwt.JsonWebTokenError('Wrong token type');
+  return payload;
+}
+
 export function signAccessToken(user, session) {
   return jwt.sign(
     { sub: user._id.toString(), role: user.role, sid: session._id.toString(), type: 'access' },
@@ -83,14 +107,21 @@ export function refreshCookieOptions() {
   return {
     httpOnly: true,
     secure: env.COOKIE_SECURE,
-    sameSite: 'strict',
+    sameSite: env.COOKIE_SAME_SITE,
     path: '/',
     maxAge: refreshTtlMs(),
+    ...(env.COOKIE_DOMAIN ? { domain: env.COOKIE_DOMAIN } : {}),
   };
 }
 
 export function clearCookieOptions() {
-  return { httpOnly: true, secure: env.COOKIE_SECURE, sameSite: 'strict', path: '/' };
+  return {
+    httpOnly: true,
+    secure: env.COOKIE_SECURE,
+    sameSite: env.COOKIE_SAME_SITE,
+    path: '/',
+    ...(env.COOKIE_DOMAIN ? { domain: env.COOKIE_DOMAIN } : {}),
+  };
 }
 
 export function cookieNameForRole(role) {

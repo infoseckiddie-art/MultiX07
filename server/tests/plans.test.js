@@ -78,4 +78,23 @@ describe('plan price update', () => {
     const pro = pub.body.data.find((p) => p.slug === 'pro');
     expect(pro.amount).toBe(45000);
   });
+
+  it('cannot delete a plan while users are assigned to it', async () => {
+    const token = await login();
+    const create = await request(app)
+      .post(`${prefix}/plans`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ title: 'Pro', slug: 'pro', amount: 32000 });
+    expect(create.status).toBe(201);
+
+    const del = await request(app)
+      .delete(`${prefix}/plans/${create.body.data._id}`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(del.status).toBe(409);
+
+    const list = await request(app)
+      .get(`${prefix}/plans`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(list.body.data.some((plan) => plan.slug === 'pro')).toBe(true);
+  });
 });

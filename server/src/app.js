@@ -7,7 +7,7 @@ import cors from 'cors';
 import compression from 'compression';
 import cookieParser from 'cookie-parser';
 import pinoHttp from 'pino-http';
-import env from './config/env.js';
+import env, { allowedOrigins } from './config/env.js';
 import logger from './config/logger.js';
 import v1Routes from './routes/v1/index.js';
 import adminRoutes from './routes/adminRoutes.js';
@@ -34,7 +34,7 @@ export function createApp() {
           styleSrc: ["'self'", "'unsafe-inline'"],
           imgSrc: ["'self'", 'data:', 'blob:'],
           fontSrc: ["'self'", 'data:'],
-          connectSrc: ["'self'", env.CLIENT_ORIGIN],
+          connectSrc: ["'self'", ...allowedOrigins],
           objectSrc: ["'none'"],
           baseUri: ["'self'"],
           formAction: ["'self'"],
@@ -49,7 +49,7 @@ export function createApp() {
   app.use(
     cors({
       origin(origin, callback) {
-        if (!origin || origin === env.CLIENT_ORIGIN) return callback(null, true);
+        if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
         return callback(null, false);
       },
       credentials: true,

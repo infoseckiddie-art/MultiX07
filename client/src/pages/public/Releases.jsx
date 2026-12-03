@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { ArrowRight, Download, History } from 'lucide-react';
 import { publicApi } from '../../api/public.js';
+import { resolveApiUrl } from '../../api/client.js';
 import { Badge, Card, EmptyState, PageHeader, Skeleton } from '../../components/ui.jsx';
 import { formatDate } from '../../utils/format.js';
 import { renderMarkdown } from '../../utils/markdown.js';
@@ -55,7 +56,12 @@ export function Releases() {
               dangerouslySetInnerHTML={{ __html: renderMarkdown(latest.notesMarkdown) }}
             />
             <div className="mt-5 flex flex-wrap gap-2">
-              <Link to="/download" className="btn-primary">
+              {latest.downloadUrl ? (
+                <a href={resolveApiUrl(latest.downloadUrl)} className="btn-primary">
+                  <Download className="h-4 w-4" /> Download for Windows
+                </a>
+              ) : null}
+              <Link to="/download" className={latest.downloadUrl ? 'btn-outline' : 'btn-primary'}>
                 Get the latest <ArrowRight className="h-4 w-4" />
               </Link>
             </div>

@@ -1,7 +1,14 @@
 import axios from 'axios';
 
 export const API_BASE = import.meta.env.VITE_API_URL || '/api/v1';
+export const API_ORIGIN = /^https?:\/\//i.test(API_BASE) ? new URL(API_BASE).origin : '';
 export const ADMIN_API_PREFIX = import.meta.env.VITE_ADMIN_API_PREFIX || '/api/v1/_ops';
+
+export function resolveApiUrl(path) {
+  if (!path) return path;
+  if (/^https?:\/\//i.test(path)) return path;
+  return `${API_ORIGIN}${path}`;
+}
 
 let accessToken = null;
 let refreshPromise = null;
@@ -21,7 +28,7 @@ export const api = axios.create({
 });
 
 export const adminHttp = axios.create({
-  baseURL: '/',
+  baseURL: API_ORIGIN || '/',
   withCredentials: true,
   headers: { 'Content-Type': 'application/json' },
 });
@@ -53,7 +60,7 @@ function isAdminRequest(url = '') {
 
 async function refreshTokenFor(url) {
   const endpoint = isAdminRequest(url)
-    ? `${ADMIN_API_PREFIX}/auth/refresh`
+    ? `${API_ORIGIN}${ADMIN_API_PREFIX}/auth/refresh`
     : `${API_BASE}/auth/refresh`;
   const { data } = await axios.post(endpoint, {}, { withCredentials: true });
   const token = data?.data?.accessToken;

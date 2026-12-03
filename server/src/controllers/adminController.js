@@ -140,10 +140,11 @@ export async function updatePlan(req, res) {
 }
 
 export async function deletePlan(req, res) {
-  const plan = await Plan.findByIdAndDelete(req.params.id);
+  const plan = await Plan.findById(req.params.id);
   if (!plan) throw notFound('Plan not found');
   const inUse = await User.countDocuments({ planSlug: plan.slug });
   if (inUse > 0) throw conflict('Move users off this plan before deleting it');
+  await plan.deleteOne();
   await audit(req, { action: 'admin.plan_delete', targetType: 'plan', targetId: plan._id });
   return ok(res, { deleted: true });
 }
@@ -405,7 +406,10 @@ export async function updateRelease(req, res) {
   const release = await Release.findById(req.params.id);
   if (!release) throw notFound('Release not found');
 
-  if (req.file) {
+  const uploading = Boolean(req.file);
+  let oldLocalKey = null;
+
+  if (uploading) {
     req.setTimeout(10 * 60 * 1000);
     const installerType = req.body.installerType || release.installerType;
     const validMagic = await releaseStorage.verifyInstallerMagicBytes(req.file.path, installerType);
@@ -418,18 +422,31 @@ export async function updateRelease(req, res) {
     const safeKey = releaseStorage.generateSafeStorageKey(release.version, `.${installerType}`);
     const newPath = releaseStorage.resolveSafeReleasePath(safeKey);
     await fs.promises.rename(req.file.path, newPath);
-    if (release.storageType === 'local' && release.storageKey) {
-      await releaseStorage.deleteLocalReleaseFile(release.storageKey);
-    }
+    if (release.storageType === 'local' && release.storageKey) oldLocalKey = release.storageKey;
     release.storageType = 'local';
     release.storageKey = safeKey;
     release.installerType = installerType;
     release.fileSize = fileSize;
     release.sha256 = sha256;
+  } else if (release.storageType === 'local') {
+    const targetUrl = req.body.externalUrl !== undefined ? req.body.externalUrl : release.externalUrl;
+    if (req.body.storageType === 'external' && targetUrl) {
+      oldLocalKey = release.storageKey;
+      release.storageType = 'external';
+      release.externalUrl = targetUrl;
+      release.storageKey = '';
+    }
   }
 
   const fields = ['version', 'platform', 'installerType', 'storageType', 'externalUrl', 'downloadFileName', 'fileSize', 'sha256', 'changelog', 'title', 'summary', 'notesMarkdown', 'status', 'isMandatory', 'minSupportedVersion'];
+  const skip = new Set();
+  if (uploading) {
+    ['installerType', 'storageType', 'fileSize', 'sha256'].forEach((key) => skip.add(key));
+  } else if (release.storageType === 'local') {
+    ['storageType', 'fileSize', 'sha256'].forEach((key) => skip.add(key));
+  }
   for (const key of fields) {
+    if (skip.has(key)) continue;
     if (req.body[key] !== undefined) release[key] = req.body[key];
   }
   if (req.body.releasedAt) release.releasedAt = new Date(req.body.releasedAt);
@@ -445,8 +462,8 @@ export async function updateRelease(req, res) {
   release.updatedBy = req.user?._id || release.updatedBy;
   await release.save();
 
-  if (req.body.isLatest === false) {
-    // keep intact
+  if (oldLocalKey && oldLocalKey !== release.storageKey) {
+    await releaseStorage.deleteLocalReleaseFile(oldLocalKey);
   }
 
   await audit(req, { action: 'admin.release_update', targetType: 'release', targetId: release._id });
@@ -502,7 +519,7 @@ export async function releaseNotifications(req, res) {
 
 export async function downloadStats(_req, res) {
   const releases = await Release.find()
-    .select('version title releasedAt downloadInterestCount notifyEnabled')
+    .select('version title releasedAt downloadCount downloadInterestCount notifyEnabled storageType storageKey externalUrl status')
     .sort({ releasedAt: -1 })
     .lean();
   const counts = await ReleaseNotification.aggregate([
@@ -511,9 +528,13 @@ export async function downloadStats(_req, res) {
   const map = new Map(counts.map((row) => [String(row._id), row.count]));
   return ok(
     res,
-    releases.map((release) => ({
+    releases.map(({ storageKey, ...release }) => ({
       ...release,
       notificationCount: map.get(String(release._id)) || 0,
+      downloadAvailable: Boolean(
+        (release.storageType === 'local' && storageKey) ||
+          (release.storageType === 'external' && release.externalUrl)
+      ),
     }))
   );
 }

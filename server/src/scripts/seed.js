@@ -7,6 +7,7 @@ import { Plan } from '../models/Plan.js';
 import { AdPromo } from '../models/AdPromo.js';
 import { Release } from '../models/Release.js';
 import { LandingContent } from '../models/LandingContent.js';
+import { allModels } from '../models/index.js';
 import { defaultLanding } from '../data/defaultLanding.js';
 import { generateInviteCode } from '../utils/ids.js';
 
@@ -60,35 +61,44 @@ const plans = [
 const releases = [
   {
     version: '1.8.4',
+    platform: 'windows',
+    installerType: 'msi',
+    storageType: 'external',
+    status: 'published',
     title: 'Faster translations, smarter notifications',
     summary: 'Telegram Translate upgrade, 13 target languages and faster account switching.',
     notesMarkdown:
       '- Telegram Translate has been upgraded\n- Includes 13 target languages\n- Notification red-dot included\n- Loading system installed to reduce loading time when switching accounts\n- VPN speed is further expanded and improved',
     releasedAt: new Date('2026-08-02T00:00:00.000Z'),
     isLatest: true,
-    downloadAvailable: false,
     notifyEnabled: true,
   },
   {
     version: '1.8.3',
+    platform: 'windows',
+    installerType: 'msi',
+    storageType: 'external',
+    status: 'published',
     title: 'Stability and session improvements',
     summary: 'Better session isolation and reliability across workspaces.',
     notesMarkdown:
       '- Improved session isolation\n- Reduced memory usage when many workspaces are open\n- Fixed an issue with restoring the last active account',
     releasedAt: new Date('2026-06-18T00:00:00.000Z'),
     isLatest: false,
-    downloadAvailable: false,
     notifyEnabled: true,
   },
   {
     version: '1.8.2',
+    platform: 'windows',
+    installerType: 'msi',
+    storageType: 'external',
+    status: 'published',
     title: 'Workspace foundations',
     summary: 'Initial workspace management and platform polish.',
     notesMarkdown:
       '- Introduced workspace management\n- Refined platform launcher\n- Performance and stability fixes',
     releasedAt: new Date('2026-04-09T00:00:00.000Z'),
     isLatest: false,
-    downloadAvailable: false,
     notifyEnabled: true,
   },
 ];
@@ -173,6 +183,9 @@ async function run() {
   const connection = await connectDb();
   logger.info({ db: connection.name }, 'Seeding MongoDB database');
 
+  await Promise.all(allModels.map((model) => model.createIndexes()));
+  logger.info('Indexes ensured');
+
   for (const plan of plans) {
     await Plan.updateOne({ slug: plan.slug }, { $set: plan }, { upsert: true });
   }
@@ -195,11 +208,10 @@ async function run() {
   for (const release of releases) {
     await Release.updateOne(
       { version: release.version },
-      { $set: release },
+      { $setOnInsert: release },
       { upsert: true }
     );
   }
-  await Release.updateMany({ version: { $ne: '1.8.4' } }, { $set: { isLatest: false } });
   logger.info('Releases seeded');
 
   await LandingContent.updateOne({ key: 'default' }, { $setOnInsert: defaultLanding }, { upsert: true });

@@ -19,8 +19,11 @@ export async function streamReleaseDownload(res, release, allowDraft = false) {
     throw error;
   }
   const stat = fs.statSync(filePath);
+  const downloadName =
+    path.basename(String(release.downloadFileName || path.basename(filePath))).replace(/[^a-zA-Z0-9._-]/g, '_') ||
+    'installer';
   res.setHeader('Content-Type', 'application/octet-stream');
-  res.setHeader('Content-Disposition', `attachment; filename="${release.downloadFileName || path.basename(filePath)}"`);
+  res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
   res.setHeader('Content-Length', stat.size);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'no-store');

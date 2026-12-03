@@ -17,6 +17,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { publicApi } from '../../api/public.js';
+import { resolveApiUrl } from '../../api/client.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { Badge, Button, Card, Skeleton } from '../../components/ui.jsx';
 import { getLandingIcon } from '../../components/LandingIcons.jsx';
@@ -624,7 +625,7 @@ export function Landing() {
                 </div>
                 <div className="mt-6 flex flex-wrap gap-2">
                   {latest?.downloadUrl ? (
-                    <a href={latest.downloadUrl} className="btn-primary">
+                    <a href={resolveApiUrl(latest.downloadUrl)} className="btn-primary">
                       <Download className="h-4 w-4" /> Download for Windows
                     </a>
                   ) : null}
