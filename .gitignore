@@ -6,3 +6,4 @@ out/
 release/
 .DS_Store
 *.log
+*.deb

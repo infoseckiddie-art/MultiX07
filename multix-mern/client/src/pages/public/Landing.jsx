@@ -21,6 +21,7 @@ import { resolveApiUrl } from '../../api/client.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { Badge, Button, Card, Skeleton } from '../../components/ui.jsx';
 import { getLandingIcon } from '../../components/LandingIcons.jsx';
+import { LinuxIcon, MacIcon, WindowsIcon } from '../../components/OsIcons.jsx';
 import { TelegramIcon } from '../../components/BrandIcons.jsx';
 import { Modal } from '../../components/Modal.jsx';
 import { formatCurrency } from '../../utils/format.js';
@@ -38,11 +39,37 @@ const accentHex = {
   rose: '#F43F5E',
 };
 
+const OS_DOWNLOADS = [
+  { key: 'windows', label: 'Windows', extension: '.msi', Icon: WindowsIcon },
+  { key: 'linux', label: 'Linux', extension: '.deb', Icon: LinuxIcon },
+  { key: 'macos', label: 'macOS', extension: '.dmg', Icon: MacIcon },
+];
+
+function detectVisitorOs() {
+  if (typeof navigator === 'undefined') return null;
+  const platform =
+    navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || '';
+  const value = String(platform).toLowerCase();
+  if (value.includes('win')) return 'windows';
+  if (value.includes('mac') || value.includes('darwin') || value.includes('iphone') || value.includes('ipad')) {
+    return 'macos';
+  }
+  if (value.includes('linux') || value.includes('ubuntu') || value.includes('x11')) return 'linux';
+  return null;
+}
+
+function installerExtension(release, fallback) {
+  if (!release?.installerType) return fallback;
+  const type = String(release.installerType);
+  return `.${type === 'appimage' ? 'AppImage' : type}`;
+}
+
 export function Landing() {
   const { user } = useAuth();
   const [modal, setModal] = useState(null);
   const [activeFilter, setActiveFilter] = useState('All');
   const [selectedPlatform, setSelectedPlatform] = useState(null);
+  const [detectedOs] = useState(detectVisitorOs);
 
   const { data: plans, isLoading: plansLoading } = useQuery({
     queryKey: ['public', 'plans'],
@@ -62,6 +89,7 @@ export function Landing() {
   });
 
   const latest = releases?.[0];
+  const releasesByPlatform = landing?.releases || {};
   const promo = ads?.[0];
 
   const hero = landing?.hero || {};
@@ -144,6 +172,79 @@ export function Landing() {
                     })}
                   </div>
                 ) : null}
+                <div className="mt-10">
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-muted">
+                    Download for desktop
+                  </p>
+                  <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                    {OS_DOWNLOADS.map(({ key, label, extension, Icon }) => {
+                      const release = releasesByPlatform[key];
+                      const available = Boolean(release?.downloadAvailable && release?.downloadUrl);
+                      const primary = detectedOs === key;
+                      const content = (
+                        <>
+                          <span
+                            className={cn(
+                              'inline-flex h-10 w-10 items-center justify-center rounded-xl border',
+                              primary
+                                ? 'border-white/30 bg-white/15'
+                                : 'border-line bg-elevated text-ink'
+                            )}
+                          >
+                            <Icon className="h-5 w-5" />
+                          </span>
+                          <span className="min-w-0 flex-1 text-left">
+                            <span className="block text-sm font-semibold">{label}</span>
+                            <span
+                              className={cn(
+                                'mt-0.5 block text-xs',
+                                primary ? 'text-white/80 dark:text-slate-900/70' : 'text-muted'
+                              )}
+                            >
+                              {available
+                                ? `${installerExtension(release, extension)}${
+                                    release.version ? ` · v${release.version}` : ''
+                                  }`
+                                : 'Coming Soon'}
+                            </span>
+                          </span>
+                          <Download
+                            className={cn(
+                              'h-4 w-4 shrink-0',
+                              primary ? 'opacity-90' : 'text-muted'
+                            )}
+                          />
+                        </>
+                      );
+
+                      return available ? (
+                        <a
+                          key={key}
+                          href={resolveApiUrl(release.downloadUrl)}
+                          download
+                          className={cn(
+                            'group flex items-center gap-3 rounded-2xl border p-3.5 transition-all duration-300 ease-smooth hover:-translate-y-0.5',
+                            primary
+                              ? 'border-accent/50 bg-accent text-white shadow-lift hover:shadow-lift dark:text-slate-950'
+                              : 'border-line bg-surface text-ink hover:border-accent/40 hover:shadow-lift'
+                          )}
+                        >
+                          {content}
+                        </a>
+                      ) : (
+                        <button
+                          key={key}
+                          type="button"
+                          disabled
+                          aria-disabled="true"
+                          className="flex cursor-not-allowed items-center gap-3 rounded-2xl border border-line bg-elevated/40 p-3.5 text-muted opacity-70"
+                        >
+                          {content}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
                 <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
                   {user ? (
                     <Link to="/app" className="btn-primary w-full sm:w-auto">

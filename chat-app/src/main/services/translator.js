@@ -40,7 +40,7 @@ const DEFAULT_SETTINGS = {
 };
 
 const SUPPORTED_LANGUAGES = new Set([
-  'en', 'my', 'zh-cn', 'ru', 'ja', 'ko', 'th', 'vi', 'fr', 'de', 'es', 'ar', 'hi',
+  'en', 'my', 'zh-cn', 'ru', 'ja', 'ko', 'th', 'vi', 'fr', 'de', 'es', 'ar', 'bn', 'hi',
 ]);
 
 const LANGUAGE_ALIASES = {
@@ -52,6 +52,39 @@ const LANGUAGE_ALIASES = {
   'zh-sg': 'zh-cn',
   'zh-hant': 'zh-cn',
   'zh-tw': 'zh-cn',
+};
+
+// Full language names used by the AI prompt (never expose raw codes).
+const LANGUAGE_NAMES = {
+  en: 'English',
+  my: 'Burmese (Myanmar)',
+  'zh-cn': 'Simplified Chinese',
+  ru: 'Russian',
+  ja: 'Japanese',
+  ko: 'Korean',
+  th: 'Thai',
+  vi: 'Vietnamese',
+  fr: 'French',
+  de: 'German',
+  es: 'Spanish',
+  ar: 'Arabic',
+  bn: 'Bengali',
+  hi: 'Hindi',
+};
+
+// Google Translate target codes for languages whose internal code differs.
+const GOOGLE_LANGUAGE_CODES = {
+  'zh-cn': 'zh-CN',
+  es: 'es',
+  ar: 'ar',
+  bn: 'bn',
+};
+
+// Natural spoken-register guidance for languages with context-sensitive formality.
+const REGISTER_GUIDANCE = {
+  es: 'For Spanish, use natural spoken Spanish and choose tú or usted based on the relationship and context.',
+  ar: 'For Arabic, use natural conversational Arabic with a polite register appropriate to the relationship and context.',
+  bn: 'For Bengali, use natural spoken Bengali and choose তুমি or আপনি based on the relationship and context.',
 };
 
 const TONE_INSTRUCTIONS = {
@@ -89,7 +122,7 @@ function normalizeLangCode(value, fallback = 'en') {
 }
 
 function providerLangCode(value) {
-  return value === 'zh-cn' ? 'zh-CN' : value;
+  return GOOGLE_LANGUAGE_CODES[value] || value;
 }
 
 function normalizeSourceLang(value) {
@@ -355,16 +388,24 @@ async function runGoogleRoutes(text, sourceLang, targetLang) {
 /* ---- AI prompt + personal OpenAI-compatible engine ---- */
 
 function buildSystemPrompt(targetLang, tone, context) {
+  const languageName = LANGUAGE_NAMES[targetLang] || targetLang;
   const lines = [
     'You are a native-level real-time chat translator.',
-    `Translate ONLY the user message into natural, idiomatic ${targetLang} as a native speaker would say it in a real chat. Never produce a stiff literal translation.`,
+    `Translate ONLY the user message into natural, idiomatic ${languageName} as a native speaker would say it in a real chat. Never produce a stiff literal translation.`,
     'Preserve emotional attitude, politeness level, urgency, humor, sarcasm, and implied intent.',
     'Use natural spoken particles when appropriate (for example Burmese နော်/ဗျ/ရှင့်/ပါ, Chinese 您/你, Thai ครับ/ค่ะ, and natural Japanese/Korean politeness).',
     `Tone: ${TONE_INSTRUCTIONS[tone] || TONE_INSTRUCTIONS.auto}`,
+  ];
+
+  if (REGISTER_GUIDANCE[targetLang]) {
+    lines.push(REGISTER_GUIDANCE[targetLang]);
+  }
+
+  lines.push(
     'Use the conversation context ONLY to disambiguate pronouns, formality, and intent. Never translate, quote, or repeat context lines.',
     'Preserve emojis, URLs, @mentions, numbers, prices, brand names, and code snippets exactly.',
-    'Return ONLY the translated text with no quotes, markdown, labels, or commentary.',
-  ];
+    'Return ONLY the translated text with no quotes, markdown, labels, or commentary.'
+  );
 
   if (Array.isArray(context) && context.length > 0) {
     lines.push('', 'Recent conversation context (reference only, do not translate):');

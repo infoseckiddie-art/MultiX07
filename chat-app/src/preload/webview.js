@@ -193,6 +193,7 @@ function detectLanguage(text) {
   if (/[\u0E00-\u0E7F]/.test(text)) return 'th';
   if (/[\u0600-\u06FF]/.test(text)) return 'ar';
   if (/[\u0400-\u04FF]/.test(text)) return 'ru';
+  if (/[\u0980-\u09FF]/.test(text)) return 'bn';
   if (/[\u0900-\u097F]/.test(text)) return 'hi';
   if (/[\u0100-\u017F]/.test(text)) return 'fr';
   if (/[\u00C0-\u00FF]/.test(text)) return 'es';
@@ -375,15 +376,28 @@ function appendTranslation(element, translated, targetLang) {
   const line = document.createElement('div');
   line.className = TRANSLATION_CLASS;
   line.setAttribute('data-multix-lang', targetLang);
-  line.textContent = translated;
+  const text = document.createElement('span');
+  text.className = 'multix-translation-text';
+  text.textContent = translated;
+  text.style.unicodeBidi = 'plaintext';
+  line.appendChild(text);
   line.style.marginTop = '4px';
   line.style.paddingTop = '4px';
   line.style.borderTop = '1px solid rgba(128, 128, 128, 0.28)';
   line.style.color = 'rgba(128, 128, 128, 0.95)';
-  line.style.lineHeight = '1.5';
+  line.style.lineHeight = '1.55';
   line.style.fontSize = '0.95em';
   line.style.whiteSpace = 'pre-wrap';
   line.style.wordBreak = 'break-word';
+
+  if (targetLang === 'ar') {
+    line.setAttribute('dir', 'rtl');
+    line.style.direction = 'rtl';
+    line.style.textAlign = 'right';
+  } else {
+    line.setAttribute('dir', 'auto');
+    line.style.textAlign = 'left';
+  }
 
   const parent = element.parentNode;
   if (parent) parent.insertBefore(line, element.nextSibling);

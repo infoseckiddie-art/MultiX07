@@ -7,6 +7,46 @@ import { useToast } from '../../context/ToastContext.jsx';
 import { Badge, Button, Card, Input, PageHeader, Skeleton, Textarea } from '../../components/ui.jsx';
 import { ConfirmDialog, Modal } from '../../components/Modal.jsx';
 import { formatDate, formatDateTime, formatBytes } from '../../utils/format.js';
+import { cn } from '../../utils/cn.js';
+
+const PLATFORM_META = {
+  windows: {
+    label: 'Windows',
+    selectorLabel: 'Windows (.msi)',
+    defaultInstaller: 'msi',
+    accept: '.msi,.exe',
+    hint: '.msi / .exe',
+  },
+  linux: {
+    label: 'Linux',
+    selectorLabel: 'Linux (.deb)',
+    defaultInstaller: 'deb',
+    accept: '.deb,.AppImage',
+    hint: '.deb / .AppImage',
+  },
+  macos: {
+    label: 'macOS',
+    selectorLabel: 'macOS (.dmg)',
+    defaultInstaller: 'dmg',
+    accept: '.dmg,.zip',
+    hint: '.dmg / .zip',
+  },
+};
+
+const PLATFORM_INSTALLERS = {
+  windows: [
+    ['msi', 'MSI (.msi)'],
+    ['exe', 'EXE (.exe)'],
+  ],
+  linux: [
+    ['deb', 'DEB (.deb)'],
+    ['appimage', 'AppImage (.AppImage)'],
+  ],
+  macos: [
+    ['dmg', 'DMG (.dmg)'],
+    ['zip', 'ZIP (.zip)'],
+  ],
+};
 
 const empty = {
   version: '',
@@ -175,6 +215,15 @@ export function AdminReleases() {
     setOpen(true);
   };
 
+  const changePlatform = (platform) => {
+    setFile(null);
+    setForm((current) => ({
+      ...current,
+      platform,
+      installerType: PLATFORM_META[platform].defaultInstaller,
+    }));
+  };
+
   const submit = (event) => {
     event.preventDefault();
     setError('');
@@ -226,7 +275,7 @@ export function AdminReleases() {
       <PageHeader
         eyebrow="Product"
         title="Releases"
-        description="Manage Windows installers, external download URLs, publish, rollback and release notes."
+        description="Manage Windows, Linux and macOS installers, external download URLs, publish, rollback and release notes."
         actions={
           <Button onClick={openCreate}>
             <Plus className="h-4 w-4" /> New release
@@ -246,7 +295,10 @@ export function AdminReleases() {
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <Badge tone="accent">v{release.version}</Badge>
+                    <Badge tone="accent">
+                      {PLATFORM_META[release.platform]?.label || 'Windows'}
+                    </Badge>
+                    <Badge>v{release.version}</Badge>
                     {release.isLatest ? <Badge tone="success">Latest</Badge> : null}
                     <Badge tone={release.status === 'published' ? 'success' : release.status === 'draft' ? 'warning' : 'default'}>
                       {release.status}
@@ -301,6 +353,31 @@ export function AdminReleases() {
           <Textarea label="Notes (Markdown)" className="sm:col-span-2" rows={4} value={form.notesMarkdown} onChange={(e) => setForm({ ...form, notesMarkdown: e.target.value })} />
 
           <div className="sm:col-span-2">
+            <label className="mb-2 block text-sm font-medium text-ink">Platform</label>
+            <div className="grid gap-2 sm:grid-cols-3">
+              {Object.entries(PLATFORM_META).map(([key, meta]) => {
+                const active = form.platform === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => changePlatform(key)}
+                    aria-pressed={active}
+                    className={cn(
+                      'rounded-xl border px-3 py-2 text-sm font-semibold transition-colors',
+                      active
+                        ? 'border-accent/50 bg-accent-soft text-accent-strong dark:text-accent'
+                        : 'border-line bg-surface text-muted hover:bg-surface-hover hover:text-ink'
+                    )}
+                  >
+                    {meta.selectorLabel}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="sm:col-span-2">
             <label className="mb-2 block text-sm font-medium text-ink">Source</label>
             <div className="flex gap-3">
               <label className="flex items-center gap-2 text-sm"><input type="radio" checked={form.sourceMode === 'local'} onChange={() => setForm({ ...form, sourceMode: 'local' })} /> Direct file upload</label>
@@ -310,8 +387,14 @@ export function AdminReleases() {
 
           {form.sourceMode === 'local' ? (
             <div className="sm:col-span-2">
-              <label className="mb-2 block text-sm font-medium text-ink">Installer file (.msi / .exe)</label>
-              <input type="file" accept=".msi,.exe" onChange={(e) => setFile(e.target.files?.[0] || null)} />
+              <label className="mb-2 block text-sm font-medium text-ink">
+                Installer file ({PLATFORM_META[form.platform].hint})
+              </label>
+              <input
+                type="file"
+                accept={PLATFORM_META[form.platform].accept}
+                onChange={(e) => setFile(e.target.files?.[0] || null)}
+              />
               {file ? <p className="mt-1 text-xs text-muted">{file.name} · {formatBytes(file.size)}</p> : null}
               {progress > 0 && progress < 100 ? (
                 <div className="mt-2 h-2 w-full rounded bg-line">
@@ -328,8 +411,11 @@ export function AdminReleases() {
           )}
 
           <select className="rounded-xl border border-line bg-surface px-3 py-2 text-sm" value={form.installerType} onChange={(e) => setForm({ ...form, installerType: e.target.value })}>
-            <option value="msi">MSI</option>
-            <option value="exe">EXE</option>
+            {(PLATFORM_INSTALLERS[form.platform] || PLATFORM_INSTALLERS.windows).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
           </select>
           <select className="rounded-xl border border-line bg-surface px-3 py-2 text-sm" value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>
             <option value="draft">Draft</option>

@@ -5,8 +5,12 @@ const semverRegex = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const releaseSchema = new mongoose.Schema(
   {
     version: { type: String, required: true, trim: true },
-    platform: { type: String, enum: ['windows', 'macos', 'linux'], default: 'windows', index: true },
-    installerType: { type: String, enum: ['msi', 'exe'], required: true },
+    platform: { type: String, enum: ['windows', 'linux', 'macos'], default: 'windows', index: true },
+    installerType: {
+      type: String,
+      enum: ['msi', 'exe', 'deb', 'appimage', 'dmg', 'zip'],
+      required: true,
+    },
     storageType: { type: String, enum: ['local', 'external'], required: true },
     storageKey: { type: String, default: '', trim: true },
     externalUrl: { type: String, default: '', trim: true },

@@ -1,27 +1,29 @@
 /* =============================================================
    renderer/config/languages.js
-   Translator languages (13 supported).
-   - `code`     internal translation code (e.g. `vi` for Vietnamese)
-   - `label`    full name
-   - `short`    display code shown in the UI (`EN`, `MY`, `VN`, …)
-   - `name`     `${label} (${short})` convenience
+   Translator languages (14 supported).
+   - `code`        internal translation code (e.g. `vi` for Vietnamese)
+   - `label`       full name
+   - `nativeLabel` name in the language's own script
+   - `short`       display code shown in the UI (`EN`, `MY`, `VN`, …)
+   - `name`        `${label} (${short})` convenience
    Mirrors src/main/config.js.
 ============================================================= */
 
 const RAW = [
-  { code: 'en', label: 'English' },
-  { code: 'my', label: 'Myanmar' },
-  { code: 'zh', label: 'Chinese' },
-  { code: 'ru', label: 'Russian' },
-  { code: 'ja', label: 'Japanese' },
-  { code: 'ko', label: 'Korean' },
-  { code: 'th', label: 'Thai' },
-  { code: 'vi', label: 'Vietnamese', short: 'VN' },
-  { code: 'fr', label: 'French' },
-  { code: 'de', label: 'German' },
-  { code: 'es', label: 'Spanish' },
-  { code: 'ar', label: 'Arabic' },
-  { code: 'hi', label: 'Hindi' },
+  { code: 'en', label: 'English', nativeLabel: 'English' },
+  { code: 'my', label: 'Myanmar', nativeLabel: 'မြန်မာ' },
+  { code: 'zh', label: 'Chinese', nativeLabel: '中文' },
+  { code: 'ru', label: 'Russian', nativeLabel: 'Русский' },
+  { code: 'ja', label: 'Japanese', nativeLabel: '日本語' },
+  { code: 'ko', label: 'Korean', nativeLabel: '한국어' },
+  { code: 'th', label: 'Thai', nativeLabel: 'ไทย' },
+  { code: 'vi', label: 'Vietnamese', nativeLabel: 'Tiếng Việt', short: 'VN' },
+  { code: 'fr', label: 'French', nativeLabel: 'Français' },
+  { code: 'de', label: 'German', nativeLabel: 'Deutsch' },
+  { code: 'es', label: 'Spanish', nativeLabel: 'Español', short: 'ES' },
+  { code: 'ar', label: 'Arabic', nativeLabel: 'العربية', short: 'AR' },
+  { code: 'bn', label: 'Bengali', nativeLabel: 'বাংলা', short: 'BN' },
+  { code: 'hi', label: 'Hindi', nativeLabel: 'हिन्दी' },
 ];
 
 export const SUPPORTED_LANGUAGES = RAW.map((language) => ({
@@ -30,7 +32,7 @@ export const SUPPORTED_LANGUAGES = RAW.map((language) => ({
   name: `${language.label} (${language.short || language.code.toUpperCase()})`,
 }));
 
-// 13 outgoing targets.
+// 14 outgoing targets.
 export const OUTGOING_LANGUAGES = SUPPORTED_LANGUAGES;
 
 // Incoming targets offered in the dropdown (every supported language);

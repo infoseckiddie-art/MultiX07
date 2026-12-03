@@ -4,6 +4,7 @@ import { Release } from '../models/Release.js';
 import { ReleaseNotification } from '../models/ReleaseNotification.js';
 import * as releaseStorage from '../utils/releaseStorage.js';
 import { streamReleaseDownload } from '../utils/releaseDownload.js';
+import { getLatestReleaseGroups } from '../utils/releasePublic.js';
 import { Feedback } from '../models/Feedback.js';
 import { badRequest, notFound } from '../utils/AppError.js';
 import { ok, created } from '../utils/response.js';
@@ -43,6 +44,11 @@ export async function listReleases(_req, res) {
       };
     })
   );
+}
+
+export async function latestReleasesByPlatform(_req, res) {
+  const releases = await getLatestReleaseGroups();
+  return ok(res, releases);
 }
 
 export async function latestRelease(req, res) {

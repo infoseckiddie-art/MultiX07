@@ -65,6 +65,14 @@ function msiBuffer() {
   return Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.from('rest')]);
 }
 
+function debBuffer() {
+  return Buffer.concat([Buffer.from('!<arch>\n'), Buffer.from('linux package')]);
+}
+
+function dmgBuffer() {
+  return Buffer.concat([Buffer.from('koly'), Buffer.alloc(508, 0)]);
+}
+
 describe('releases', () => {
   it('uploads msi and computes sha256', async () => {
     const token = await login();
@@ -124,6 +132,108 @@ describe('releases', () => {
     expect(rollback.status).toBe(200);
     const latest = await request(app).get('/api/v1/releases/latest');
     expect(latest.body.data.version).toBe('1.0.0');
+  });
+
+  it('uploads Windows, Linux and macOS installers and groups the latest by platform', async () => {
+    const token = await login();
+    const headers = { Authorization: `Bearer ${token}` };
+
+    const windows = await request(app)
+      .post(`${prefix}/releases`)
+      .set(headers)
+      .field('version', '2.0.0')
+      .field('platform', 'windows')
+      .field('installerType', 'msi')
+      .field('status', 'published')
+      .field('setAsLatest', 'true')
+      .attach('installer', msiBuffer(), 'multix.msi');
+    expect(windows.status).toBe(201);
+
+    const linux = await request(app)
+      .post(`${prefix}/releases`)
+      .set(headers)
+      .field('version', '2.0.0')
+      .field('platform', 'linux')
+      .field('installerType', 'deb')
+      .field('status', 'published')
+      .field('setAsLatest', 'true')
+      .attach('installer', debBuffer(), 'multix.deb');
+    expect(linux.status).toBe(201);
+    expect(linux.body.data.platform).toBe('linux');
+    expect(linux.body.data.installerType).toBe('deb');
+
+    const macos = await request(app)
+      .post(`${prefix}/releases`)
+      .set(headers)
+      .field('version', '2.0.0')
+      .field('platform', 'macos')
+      .field('installerType', 'dmg')
+      .field('status', 'published')
+      .field('setAsLatest', 'true')
+      .attach('installer', dmgBuffer(), 'multix.dmg');
+    expect(macos.status).toBe(201);
+    expect(macos.body.data.platform).toBe('macos');
+
+    const grouped = await request(app).get('/api/v1/releases/latest/platforms');
+    expect(grouped.status).toBe(200);
+    for (const platform of ['windows', 'linux', 'macos']) {
+      const release = grouped.body.data[platform];
+      expect(release).toBeTruthy();
+      expect(release.version).toBe('2.0.0');
+      expect(release.platform).toBe(platform);
+      expect(release.fileName).toBeTruthy();
+      expect(release.fileSize).toBeGreaterThan(0);
+      expect(release.downloadUrl).toContain('/download');
+      expect(release.sha256).toMatch(/^[a-f0-9]{64}$/);
+    }
+    expect(grouped.body.data.linux.installerType).toBe('deb');
+    expect(grouped.body.data.macos.installerType).toBe('dmg');
+
+    const landing = await request(app).get('/api/v1/landing');
+    expect(landing.status).toBe(200);
+    expect(landing.body.data.releases.windows.version).toBe('2.0.0');
+    expect(landing.body.data.releases.linux.version).toBe('2.0.0');
+    expect(landing.body.data.releases.macos.version).toBe('2.0.0');
+
+    const linuxDownload = await request(app).get(grouped.body.data.linux.downloadUrl);
+    expect(linuxDownload.status).toBe(200);
+    expect(linuxDownload.headers['content-disposition']).toContain('attachment');
+  });
+
+  it('allows a per-platform external download URL', async () => {
+    const token = await login();
+    const create = await request(app)
+      .post(`${prefix}/releases`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        version: '3.1.0',
+        platform: 'macos',
+        installerType: 'dmg',
+        storageType: 'external',
+        externalUrl: 'https://github.com/multix/multix/releases/download/v3.1.0/MultiX.dmg',
+        status: 'published',
+        setAsLatest: true,
+      });
+    expect(create.status).toBe(201);
+    expect(create.body.data.platform).toBe('macos');
+
+    const grouped = await request(app).get('/api/v1/releases/latest/platforms');
+    expect(grouped.body.data.macos.downloadUrl).toContain('/download');
+    expect(grouped.body.data.windows).toBeNull();
+    expect(grouped.body.data.linux).toBeNull();
+  });
+
+  it('rejects an installer type that does not match the platform', async () => {
+    const token = await login();
+    const res = await request(app)
+      .post(`${prefix}/releases`)
+      .set('Authorization', `Bearer ${token}`)
+      .field('version', '3.2.0')
+      .field('platform', 'linux')
+      .field('installerType', 'msi')
+      .field('status', 'draft')
+      .attach('installer', msiBuffer(), 'wrong.msi');
+    expect(res.status).toBe(400);
   });
 
   it('streams latest download and increments count', async () => {

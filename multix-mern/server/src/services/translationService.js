@@ -17,10 +17,45 @@ const SUPPORTED_LANGUAGES = [
   'de',
   'es',
   'ar',
+  'bn',
   'hi',
 ];
 
 const LANGUAGE_SET = new Set(SUPPORTED_LANGUAGES);
+
+// Full language names used by the AI prompt (never expose raw codes).
+const LANGUAGE_NAMES = {
+  en: 'English',
+  my: 'Burmese (Myanmar)',
+  'zh-CN': 'Simplified Chinese',
+  ru: 'Russian',
+  ja: 'Japanese',
+  ko: 'Korean',
+  th: 'Thai',
+  vi: 'Vietnamese',
+  fr: 'French',
+  de: 'German',
+  es: 'Spanish',
+  ar: 'Arabic',
+  bn: 'Bengali',
+  hi: 'Hindi',
+};
+
+// Google Translate target codes for languages whose internal code differs.
+const GOOGLE_LANGUAGE_CODES = {
+  'zh-CN': 'zh-CN',
+  es: 'es',
+  ar: 'ar',
+  bn: 'bn',
+};
+
+// Natural spoken-register guidance for languages with context-sensitive formality.
+const REGISTER_GUIDANCE = {
+  es: 'For Spanish, use natural spoken Spanish and choose tú or usted based on the relationship and context.',
+  ar: 'For Arabic, use natural conversational Arabic with a polite register appropriate to the relationship and context.',
+  bn: 'For Bengali, use natural spoken Bengali and choose তুমি or আপনি based on the relationship and context.',
+};
+
 const GOOGLE_TIMEOUT_MS = 8000;
 const CACHE_MAX_ENTRIES = 2000;
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
@@ -46,6 +81,10 @@ export function normalizeLanguageCode(input) {
   if (LANGUAGE_SET.has(code)) return code;
   const base = code.split('-')[0];
   return LANGUAGE_SET.has(base) ? base : null;
+}
+
+export function googleLanguageCode(input) {
+  return GOOGLE_LANGUAGE_CODES[input] || input;
 }
 
 export function isAiConfigured() {
@@ -110,16 +149,24 @@ export function hasCachedTranslation({ provider, tone = 'auto', targetLang, text
 }
 
 function buildSystemPrompt(targetLang, tone, context) {
+  const languageName = LANGUAGE_NAMES[targetLang] || targetLang;
   const lines = [
     'You are a native-level real-time chat translator.',
-    `Translate ONLY the user message into natural, idiomatic ${targetLang} as a native speaker would say it in a real chat. Never produce a stiff literal translation.`,
+    `Translate ONLY the user message into natural, idiomatic ${languageName} as a native speaker would say it in a real chat. Never produce a stiff literal translation.`,
     'Preserve emotional attitude, politeness level, urgency, humor, sarcasm, and implied intent.',
     'Use natural spoken particles when appropriate (for example Burmese နော်/ဗျ/ရှင့်/ပါ, Chinese 您/你, Thai ครับ/ค่ะ, and natural Japanese/Korean politeness).',
     `Tone: ${TONE_INSTRUCTIONS[tone] || TONE_INSTRUCTIONS.auto}`,
+  ];
+
+  if (REGISTER_GUIDANCE[targetLang]) {
+    lines.push(REGISTER_GUIDANCE[targetLang]);
+  }
+
+  lines.push(
     'Use the conversation context ONLY to disambiguate pronouns, formality, and intent. Never translate, quote, or repeat context lines.',
     'Preserve emojis, URLs, @mentions, numbers, prices, brand names, and code snippets exactly.',
-    'Return ONLY the translated text with no quotes, markdown, labels, or commentary.',
-  ];
+    'Return ONLY the translated text with no quotes, markdown, labels, or commentary.'
+  );
 
   if (Array.isArray(context) && context.length > 0) {
     lines.push('', 'Recent conversation context (reference only, do not translate):');
@@ -197,7 +244,7 @@ async function requestGoogleTranslator(endpoint, { text, targetLang }) {
   const params = new URLSearchParams({
     client: 'gtx',
     sl: 'auto',
-    tl: targetLang,
+    tl: googleLanguageCode(targetLang),
     dt: 't',
     q: text,
   });

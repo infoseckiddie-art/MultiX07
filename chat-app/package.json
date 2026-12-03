@@ -13,10 +13,11 @@
     "dist:linux": "electron-builder --linux",
     "start": "electron-vite dev",
     "lint": "npx eslint src main preload 2>/dev/null || echo \"eslint not configured\"",
-    "postinstall": "electron-builder install-app-deps"
+    "postinstall": "electron-builder install-app-deps",
+    "dist:deb": "npm run build && electron-builder --linux deb"
   },
   "keywords": [],
-  "author": "",
+  "author": "MultiX <support@multix.app>",
   "license": "ISC",
   "dependencies": {
     "electron-store": "^8.2.0",
@@ -115,5 +116,6 @@
       "icon": "resources/icons/icon.png",
       "category": "Network"
     }
-  }
+  },
+  "homepage": "https://github.com/infoseckiddie-art/MultiX07"
 }

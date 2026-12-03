@@ -17,6 +17,50 @@ export function ensureReleaseStorageDir() {
   return dir;
 }
 
+export const RELEASE_PLATFORMS = ['windows', 'linux', 'macos'];
+
+export const PLATFORM_INSTALLERS = {
+  windows: ['msi', 'exe'],
+  linux: ['deb', 'appimage'],
+  macos: ['dmg', 'zip'],
+};
+
+export const INSTALLER_EXTENSIONS = {
+  msi: 'msi',
+  exe: 'exe',
+  deb: 'deb',
+  appimage: 'AppImage',
+  dmg: 'dmg',
+  zip: 'zip',
+};
+
+const ALLOWED_EXTENSIONS = new Set(
+  Object.values(INSTALLER_EXTENSIONS).map((extension) => `.${extension}`.toLowerCase())
+);
+
+export function normalizePlatform(value) {
+  const platform = String(value || '').trim().toLowerCase();
+  return RELEASE_PLATFORMS.includes(platform) ? platform : 'windows';
+}
+
+export function normalizeInstallerType(value) {
+  const installerType = String(value || '').trim().toLowerCase();
+  return installerType === 'app-image' ? 'appimage' : installerType;
+}
+
+export function installerTypeFromFileName(fileName) {
+  return normalizeInstallerType(path.extname(String(fileName || '')).slice(1));
+}
+
+export function isInstallerAllowed(platform, installerType) {
+  const allowed = PLATFORM_INSTALLERS[normalizePlatform(platform)] || [];
+  return allowed.includes(normalizeInstallerType(installerType));
+}
+
+export function installerFileExtension(installerType) {
+  return `.${INSTALLER_EXTENSIONS[normalizeInstallerType(installerType)] || installerType}`;
+}
+
 const storage = multer.diskStorage({
   destination(_req, _file, cb) {
     try {
@@ -27,8 +71,8 @@ const storage = multer.diskStorage({
   },
   filename(_req, file, cb) {
     const ext = path.extname(file.originalname).toLowerCase();
-    const safeExt = ext === '.msi' || ext === '.exe' ? ext : '';
-    const name = `multix-win-pending-${crypto.randomUUID()}${safeExt}`;
+    const safeExt = ALLOWED_EXTENSIONS.has(ext) ? ext : '';
+    const name = `multix-release-pending-${crypto.randomUUID()}${safeExt}`;
     cb(null, name);
   },
 });
@@ -38,8 +82,12 @@ export const releaseUpload = multer({
   limits: { fileSize: env.RELEASE_MAX_FILE_MB * 1024 * 1024 },
   fileFilter(_req, file, cb) {
     const ext = path.extname(file.originalname).toLowerCase();
-    if (ext !== '.msi' && ext !== '.exe') {
-      return cb(new Error('Only .msi and .exe installers are allowed'));
+    if (!ALLOWED_EXTENSIONS.has(ext)) {
+      return cb(
+        new Error(
+          'Unsupported installer file type. Allowed: .msi, .exe, .deb, .AppImage, .dmg, .zip'
+        )
+      );
     }
     cb(null, true);
   },
@@ -55,15 +103,39 @@ export function resolveSafeReleasePath(storageKey) {
 }
 
 export async function verifyInstallerMagicBytes(filePath, installerType) {
+  const type = normalizeInstallerType(installerType);
   const fd = await fsp.open(filePath, 'r');
   try {
-    const buffer = Buffer.alloc(8);
-    await fd.read(buffer, 0, 8, 0);
-    if (installerType === 'msi') {
-      return buffer.subarray(0, 8).equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]));
+    const buffer = Buffer.alloc(512);
+    const { bytesRead } = await fd.read(buffer, 0, buffer.length, 0);
+    const head = buffer.subarray(0, bytesRead);
+
+    if (type === 'msi') {
+      return head.subarray(0, 8).equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]));
     }
-    if (installerType === 'exe') {
-      return buffer.subarray(0, 2).equals(Buffer.from([0x4d, 0x5a]));
+    if (type === 'exe') {
+      return head.subarray(0, 2).equals(Buffer.from([0x4d, 0x5a]));
+    }
+    if (type === 'deb') {
+      return head.subarray(0, 8).equals(Buffer.from('!<arch>\n'));
+    }
+    if (type === 'appimage') {
+      return head.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46]));
+    }
+    if (type === 'zip') {
+      return (
+        head.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04])) ||
+        head.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x05, 0x06])) ||
+        head.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x07, 0x08]))
+      );
+    }
+    if (type === 'dmg') {
+      if (head.subarray(0, 4).equals(Buffer.from('koly'))) return true;
+      const stat = await fd.stat();
+      if (stat.size < 512) return false;
+      const tail = Buffer.alloc(512);
+      await fd.read(tail, 0, tail.length, stat.size - tail.length);
+      return tail.subarray(0, 4).equals(Buffer.from('koly'));
     }
     return false;
   } finally {
@@ -115,9 +187,9 @@ export function isSemver(value) {
   return /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(String(value || '').trim());
 }
 
-export function generateSafeStorageKey(version, ext) {
+export function generateSafeStorageKey(version, ext, platform = 'windows') {
   const sanitized = String(version).replace(/[^0-9A-Za-z.-]/g, '');
-  return `multix-win-${sanitized}-${crypto.randomUUID()}${ext}`;
+  return `multix-${normalizePlatform(platform)}-${sanitized}-${crypto.randomUUID()}${ext}`;
 }
 
 export function fileExists(storageKey) {

@@ -5,6 +5,7 @@ export const publicApi = {
   activeAds: () => api.get('/ads/active'),
   releases: () => api.get('/releases'),
   latestRelease: (platform = 'windows') => api.get('/releases/latest', { params: { platform } }),
+  latestReleasesByPlatform: () => api.get('/releases/latest/platforms'),
   latestDownloadUrl: (platform = 'windows') =>
     resolveApiUrl(`/api/v1/releases/latest/download?platform=${encodeURIComponent(platform)}`),
   checkRelease: (platform, currentVersion) => api.get('/releases/check', { params: { platform, currentVersion } }),

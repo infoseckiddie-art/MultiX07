@@ -165,12 +165,25 @@ const OUTGOING_LANGUAGES = [
   { code: 'de', label: 'German' },
   { code: 'es', label: 'Spanish' },
   { code: 'ar', label: 'Arabic' },
+  { code: 'bn', label: 'Bengali' },
   { code: 'hi', label: 'Hindi' },
 ];
 
 const INCOMING_LANGUAGES = [
-  { code: 'my', label: 'Myanmar' },
   { code: 'en', label: 'English' },
+  { code: 'ru', label: 'Russian' },
+  { code: 'my', label: 'Myanmar' },
+  { code: 'zh', label: 'Chinese' },
+  { code: 'ja', label: 'Japanese' },
+  { code: 'ko', label: 'Korean' },
+  { code: 'th', label: 'Thai' },
+  { code: 'vi', label: 'Vietnamese' },
+  { code: 'fr', label: 'French' },
+  { code: 'de', label: 'German' },
+  { code: 'es', label: 'Spanish' },
+  { code: 'ar', label: 'Arabic' },
+  { code: 'bn', label: 'Bengali' },
+  { code: 'hi', label: 'Hindi' },
 ];
 
 function partitionName(userKey, accountId) {

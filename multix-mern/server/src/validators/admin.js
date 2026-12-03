@@ -133,8 +133,8 @@ const externalUrlField = z
 export const releaseBodySchema = z
   .object({
     version: semverField,
-    platform: z.enum(['windows', 'macos', 'linux']).optional().default('windows'),
-    installerType: z.enum(['msi', 'exe']).optional(),
+    platform: z.enum(['windows', 'linux', 'macos']).optional().default('windows'),
+    installerType: z.enum(['msi', 'exe', 'deb', 'appimage', 'dmg', 'zip']).optional(),
     storageType: z.enum(['local', 'external']).optional(),
     externalUrl: externalUrlField.optional().default(''),
     downloadFileName: z.string().trim().max(200).optional().default(''),

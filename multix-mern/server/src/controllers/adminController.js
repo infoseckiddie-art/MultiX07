@@ -327,33 +327,41 @@ export async function createRelease(req, res) {
   let storageKey = '';
   let fileSize = payload.fileSize || 0;
   let sha256 = payload.sha256 || '';
+  const platform = releaseStorage.normalizePlatform(payload.platform);
 
   if (isMultipart) {
     const file = req.file;
-    const installerType = payload.installerType || path.extname(file.originalname).toLowerCase().slice(1);
-    if (!['msi', 'exe'].includes(installerType)) {
+    const installerType = releaseStorage.normalizeInstallerType(
+      payload.installerType || releaseStorage.installerTypeFromFileName(file.originalname)
+    );
+    if (!releaseStorage.isInstallerAllowed(platform, installerType)) {
       await releaseStorage.deleteLocalReleaseFile(path.basename(file.path));
-      throw badRequest('Invalid installer type');
+      throw badRequest(`Installer type .${installerType} is not supported for ${platform}`);
     }
     const validMagic = await releaseStorage.verifyInstallerMagicBytes(file.path, installerType);
     if (!validMagic) {
       await releaseStorage.deleteLocalReleaseFile(path.basename(file.path));
       throw badRequest('Installer magic byte verification failed');
     }
-    const duplicate = await Release.findOne({ version: payload.version, platform: payload.platform || 'windows' });
+    const duplicate = await Release.findOne({ version: payload.version, platform });
     if (duplicate) {
       await releaseStorage.deleteLocalReleaseFile(path.basename(file.path));
       throw conflict('Version already exists for this platform');
     }
     fileSize = file.size;
     sha256 = await releaseStorage.computeFileSha256(file.path);
-    const safeKey = releaseStorage.generateSafeStorageKey(payload.version, `.${installerType}`);
+    const safeKey = releaseStorage.generateSafeStorageKey(
+      payload.version,
+      releaseStorage.installerFileExtension(installerType),
+      platform
+    );
     const newPath = releaseStorage.resolveSafeReleasePath(safeKey);
     await fs.promises.rename(file.path, newPath);
     storageKey = safeKey;
     storageType = 'local';
     payload.installerType = installerType;
-    payload.downloadFileName = payload.downloadFileName || `MultiX-Setup-${payload.version}.${installerType}`;
+    payload.downloadFileName =
+      payload.downloadFileName || `MultiX-Setup-${payload.version}.${installerType}`;
   } else {
     if (!storageType) storageType = payload.externalUrl ? 'external' : 'local';
     if (storageType === 'external') {
@@ -361,16 +369,21 @@ export async function createRelease(req, res) {
     } else {
       throw badRequest('Local storage requires a file upload');
     }
-    const duplicate = await Release.findOne({ version: payload.version, platform: payload.platform || 'windows' });
+    const duplicate = await Release.findOne({ version: payload.version, platform });
     if (duplicate) throw conflict('Version already exists for this platform');
     if (!payload.installerType) throw badRequest('Installer type is required');
+    const installerType = releaseStorage.normalizeInstallerType(payload.installerType);
+    if (!releaseStorage.isInstallerAllowed(platform, installerType)) {
+      throw badRequest(`Installer type .${installerType} is not supported for ${platform}`);
+    }
+    payload.installerType = installerType;
   }
 
   const status = payload.publishNow ? 'published' : payload.status || 'draft';
   const isLatest = Boolean(payload.setAsLatest || payload.isLatest);
   const release = await Release.create({
     version: payload.version,
-    platform: payload.platform || 'windows',
+    platform,
     installerType: payload.installerType,
     storageType,
     storageKey,
@@ -411,7 +424,14 @@ export async function updateRelease(req, res) {
 
   if (uploading) {
     req.setTimeout(10 * 60 * 1000);
-    const installerType = req.body.installerType || release.installerType;
+    const platform = releaseStorage.normalizePlatform(req.body.platform || release.platform);
+    const installerType = releaseStorage.normalizeInstallerType(
+      req.body.installerType || release.installerType
+    );
+    if (!releaseStorage.isInstallerAllowed(platform, installerType)) {
+      await releaseStorage.deleteLocalReleaseFile(path.basename(req.file.path));
+      throw badRequest(`Installer type .${installerType} is not supported for ${platform}`);
+    }
     const validMagic = await releaseStorage.verifyInstallerMagicBytes(req.file.path, installerType);
     if (!validMagic) {
       await releaseStorage.deleteLocalReleaseFile(path.basename(req.file.path));
@@ -419,7 +439,11 @@ export async function updateRelease(req, res) {
     }
     const fileSize = req.file.size;
     const sha256 = await releaseStorage.computeFileSha256(req.file.path);
-    const safeKey = releaseStorage.generateSafeStorageKey(release.version, `.${installerType}`);
+    const safeKey = releaseStorage.generateSafeStorageKey(
+      release.version,
+      releaseStorage.installerFileExtension(installerType),
+      platform
+    );
     const newPath = releaseStorage.resolveSafeReleasePath(safeKey);
     await fs.promises.rename(req.file.path, newPath);
     if (release.storageType === 'local' && release.storageKey) oldLocalKey = release.storageKey;
@@ -436,6 +460,18 @@ export async function updateRelease(req, res) {
       release.externalUrl = targetUrl;
       release.storageKey = '';
     }
+  }
+
+  if (!uploading) {
+    const targetPlatform = releaseStorage.normalizePlatform(req.body.platform ?? release.platform);
+    const targetInstaller = releaseStorage.normalizeInstallerType(
+      req.body.installerType ?? release.installerType
+    );
+    if (!releaseStorage.isInstallerAllowed(targetPlatform, targetInstaller)) {
+      throw badRequest(`Installer type .${targetInstaller} is not supported for ${targetPlatform}`);
+    }
+    if (req.body.installerType !== undefined) req.body.installerType = targetInstaller;
+    if (req.body.platform !== undefined) req.body.platform = targetPlatform;
   }
 
   const fields = ['version', 'platform', 'installerType', 'storageType', 'externalUrl', 'downloadFileName', 'fileSize', 'sha256', 'changelog', 'title', 'summary', 'notesMarkdown', 'status', 'isMandatory', 'minSupportedVersion'];

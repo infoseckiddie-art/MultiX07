@@ -31,7 +31,7 @@ const RELEASE_NOTES = [
   'Electron + React + Tailwind rebuild, cross-platform',
   'Invitation-code activation with Bearer JWT sessions',
   '8 isolated platforms with per-partition sessions',
-  'Live 13-language translator for Pro accounts',
+  'Live 14-language translator for Pro accounts',
   'Tor proxy routing for proxy platforms',
   'Dashboard promotions and platform-aware updates',
 ];

@@ -99,6 +99,7 @@ function buildTranslatorEngineScript(opts = {}) {
     if (/[\\u0E00-\\u0E7F]/.test(text)) return 'th';
     if (/[\\u0600-\\u06FF]/.test(text)) return 'ar';
     if (/[\\u0400-\\u04FF]/.test(text)) return 'ru';
+    if (/[\\u0980-\\u09FF]/.test(text)) return 'bn';
     if (/[\\u0900-\\u097F]/.test(text)) return 'hi';
     if (/[\\u0100-\\u017F]/.test(text)) return 'fr';
     if (/[\\u00C0-\\u00FF]/.test(text)) return 'es';
@@ -167,8 +168,17 @@ function buildTranslatorEngineScript(opts = {}) {
   function setLineResult(line, translated, targetLang) {
     line.classList.remove('loading');
     line.classList.add('translated');
-    const langDisplay = targetLang === 'my' ? '[MY]' : '[EN]';
+    const langDisplay = '[' + String(targetLang || '').toUpperCase() + ']';
     line.textContent = langDisplay + ' ' + translated;
+    line.style.lineHeight = '1.55';
+    if (targetLang === 'ar') {
+      line.setAttribute('dir', 'rtl');
+      line.style.direction = 'rtl';
+      line.style.textAlign = 'right';
+    } else {
+      line.setAttribute('dir', 'auto');
+      line.style.textAlign = 'left';
+    }
     applyTranslationColor(line);
   }
 

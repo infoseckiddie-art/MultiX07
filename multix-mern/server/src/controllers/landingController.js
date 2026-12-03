@@ -4,6 +4,7 @@ import { notFound, badRequest } from '../utils/AppError.js';
 import { ok, created } from '../utils/response.js';
 import { audit } from '../utils/audit.js';
 import { sectionUpdateSchemas, itemSchemas, itemUpdateSchemas } from '../validators/landing.js';
+import { getLatestReleaseGroups } from '../utils/releasePublic.js';
 
 const COLLECTION_PATH = {
   platforms: 'platformsSection.items',
@@ -149,7 +150,9 @@ function publicize(doc) {
 
 export async function getLanding(req, res) {
   const doc = await getOrCreate();
-  return ok(res, publicize(doc));
+  const payload = publicize(doc);
+  payload.releases = await getLatestReleaseGroups();
+  return ok(res, payload);
 }
 
 export async function getLandingAdmin(req, res) {

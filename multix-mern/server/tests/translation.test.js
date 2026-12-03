@@ -174,6 +174,26 @@ describe('Google translation', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('accepts Spanish, Arabic, and Bengali target languages', async () => {
+    fetchMock.mockResolvedValue(googleResponse('translated text'));
+    const { token } = await createActivatedUser();
+
+    for (const targetLang of ['es', 'ar', 'bn']) {
+      const res = await request(app)
+        .post('/api/v1/desktop/translate')
+        .set(auth(token))
+        .send({ text: `hello ${targetLang}`, targetLang });
+
+      expect(res.status).toBe(200);
+      expect(res.body.data).toMatchObject({
+        translatedText: 'translated text',
+        engine: 'google',
+      });
+      const calledUrl = String(fetchMock.mock.calls.at(-1)[0]);
+      expect(calledUrl).toContain(`tl=${targetLang}`);
+    }
+  });
+
   it('rejects unsupported target languages', async () => {
     const { token } = await createActivatedUser();
     const res = await request(app)
@@ -249,6 +269,26 @@ describe('AI translation and fallback', () => {
       .send(payload);
     expect(second.body.data.cached).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('maps es, ar, and bn to full language names in the AI prompt', async () => {
+    env.TRANSLATE_PROVIDER = 'ai';
+    env.AI_TRANSLATE_API_KEY = 'test-key';
+    fetchMock.mockResolvedValue(aiResponse('translated'));
+    const { token } = await createActivatedUser({ planSlug: 'pro' });
+
+    const expectedNames = { es: 'Spanish', ar: 'Arabic', bn: 'Bengali' };
+    for (const [targetLang, languageName] of Object.entries(expectedNames)) {
+      const res = await request(app)
+        .post('/api/v1/desktop/translate')
+        .set(auth(token))
+        .send({ text: `hello ${targetLang}`, targetLang });
+
+      expect(res.status).toBe(200);
+      const options = fetchMock.mock.calls.at(-1)[1];
+      const body = JSON.parse(options.body);
+      expect(body.messages[0].content).toContain(languageName);
+    }
   });
 
   it('seamlessly falls back to Google when the AI request fails', async () => {
