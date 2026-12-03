@@ -1,0 +1,207 @@
+/* =============================================================
+   renderer/index.css
+   MultiX semantic design tokens — Light (warm slate) / Dark (obsidian).
+   Tokens are RGB channels so Tailwind alpha modifiers work.
+   Hex equivalents are documented beside each value.
+============================================================= */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    /* Surfaces */
+    --bg-app: 244 245 247;          /* #F4F5F7 */
+    --bg-panel: 249 250 251;        /* #F9FAFB */
+    --bg-surface: 255 255 255;      /* #FFFFFF */
+    --bg-elevated: 255 255 255;     /* #FFFFFF */
+    --bg-subtle: 238 240 244;       /* #EEF0F4 */
+
+    /* Hairlines */
+    --line: rgba(15, 23, 42, 0.08);
+    --line-strong: rgba(15, 23, 42, 0.15);
+
+    /* Text */
+    --text-primary: 15 23 42;       /* #0F172A */
+    --text-secondary: 71 85 105;    /* #475569 */
+    --text-muted: 100 116 139;      /* #64748B */
+
+    /* Accent */
+    --accent: 79 70 229;            /* #4F46E5 */
+    --accent-hover: 67 56 202;      /* #4338CA */
+    --accent-soft: 238 242 255;     /* #EEF2FF */
+    --accent-strong: 67 56 202;     /* #4338CA */
+
+    /* Status */
+    --status-success: 16 185 129;   /* #10B981 */
+    --status-warning: 245 158 11;   /* #F59E0B */
+    --status-danger: 239 68 68;     /* #EF4444 */
+    --status-success-strong: 4 120 87;   /* #047857 */
+    --status-warning-strong: 180 83 9;   /* #B45309 */
+    --status-danger-strong: 185 28 28;   /* #B91C1C */
+    --pro-gold: 180 83 9;           /* #B45309 */
+    --pro-gold-strong: 180 83 9;    /* #B45309 */
+    --overlay: 15 23 42;
+
+    /* Elevation */
+    --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -16px rgba(15, 23, 42, 0.18);
+    --shadow-elevated: 0 2px 4px rgba(15, 23, 42, 0.05), 0 18px 40px -20px rgba(15, 23, 42, 0.28);
+    --shadow-modal: 0 8px 16px rgba(15, 23, 42, 0.08), 0 32px 80px -24px rgba(15, 23, 42, 0.42);
+  }
+
+  .dark {
+    --bg-app: 11 13 18;             /* #0B0D12 */
+    --bg-panel: 17 20 27;           /* #11141B */
+    --bg-surface: 22 26 35;         /* #161A23 */
+    --bg-elevated: 29 34 46;        /* #1D222E */
+    --bg-subtle: 28 32 43;          /* #1C202B */
+
+    --line: rgba(255, 255, 255, 0.07);
+    --line-strong: rgba(255, 255, 255, 0.14);
+
+    --text-primary: 241 245 249;    /* #F1F5F9 */
+    --text-secondary: 148 163 184;  /* #94A3B8 */
+    --text-muted: 100 116 139;      /* #64748B */
+
+    --accent: 99 102 241;           /* #6366F1 */
+    --accent-hover: 129 140 248;    /* #818CF8 */
+    --accent-soft: 40 43 80;
+    --accent-strong: 165 180 252;   /* #A5B4FC */
+
+    --status-success: 16 185 129;
+    --status-warning: 245 158 11;
+    --status-danger: 239 68 68;
+    --status-success-strong: 52 211 153; /* #34D399 */
+    --status-warning-strong: 251 191 36; /* #FBBF24 */
+    --status-danger-strong: 248 113 113; /* #F87171 */
+    --pro-gold: 251 191 36;         /* #FBBF24 */
+    --pro-gold-strong: 251 191 36;  /* #FBBF24 */
+    --overlay: 0 0 0;
+
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 10px 28px -18px rgba(0, 0, 0, 0.7);
+    --shadow-elevated: 0 2px 6px rgba(0, 0, 0, 0.4), 0 20px 44px -22px rgba(0, 0, 0, 0.85);
+    --shadow-modal: 0 10px 20px rgba(0, 0, 0, 0.35), 0 36px 90px -28px rgba(0, 0, 0, 0.9);
+  }
+
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+    border-color: var(--line);
+  }
+
+  html {
+    height: 100%;
+    width: 100%;
+    color-scheme: light;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  html.dark {
+    color-scheme: dark;
+  }
+
+  body {
+    @apply h-full w-full overflow-hidden bg-app font-sans text-ink;
+    margin: 0;
+    line-height: 1.6;
+  }
+
+  #root {
+    display: flex;
+    height: 100%;
+    width: 100%;
+    flex-direction: column;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+  }
+
+  button {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  ::selection {
+    background: rgb(var(--accent) / 0.24);
+    color: rgb(var(--text-primary));
+  }
+
+  :focus-visible {
+    outline: 2px solid rgb(var(--accent));
+    outline-offset: 2px;
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: rgb(var(--text-muted) / 0.28);
+    border: 2px solid transparent;
+    border-radius: 999px;
+    background-clip: padding-box;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgb(var(--text-muted) / 0.5);
+    background-clip: padding-box;
+  }
+}
+
+@layer utilities {
+  .tnum {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .no-scrollbar {
+    scrollbar-width: none;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .text-balance {
+    text-wrap: balance;
+  }
+
+  .my-mm {
+    line-height: 1.65;
+  }
+}
+
+@layer components {
+  .mx-elevated {
+    @apply border border-line bg-elevated shadow-elevated;
+  }
+
+  .mx-card {
+    @apply border border-line bg-surface shadow-card;
+  }
+
+  .mx-focus-ring {
+    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-app;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
