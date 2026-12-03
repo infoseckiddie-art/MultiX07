@@ -9,6 +9,7 @@ import {
   CircleDollarSign,
   Gauge,
   Layers,
+  Loader2,
   LockKeyhole,
   Rocket,
   ShieldCheck,
@@ -70,6 +71,14 @@ export function Landing() {
   const [activeFilter, setActiveFilter] = useState('All');
   const [selectedPlatform, setSelectedPlatform] = useState(null);
   const [detectedOs] = useState(detectVisitorOs);
+  const [downloadingOs, setDownloadingOs] = useState(null);
+
+  const handleDownloadStart = (key) => {
+    setDownloadingOs(key);
+    window.setTimeout(() => {
+      setDownloadingOs((current) => (current === key ? null : current));
+    }, 1600);
+  };
 
   const { data: plans, isLoading: plansLoading } = useQuery({
     queryKey: ['public', 'plans'],
@@ -145,7 +154,19 @@ export function Landing() {
             <div className="pointer-events-none absolute inset-x-0 top-0 -z-10 h-[480px] bg-gradient-to-b from-accent-soft/40 via-transparent to-transparent dark:from-accent-soft/20" />
             <div className="mx-auto w-full max-w-7xl px-4 pb-16 pt-16 sm:px-6 sm:pt-24 lg:px-8">
               <div className="mx-auto max-w-3xl text-center">
-                {hero.eyebrow ? <Badge tone="accent" className="mb-5"><Sparkles className="h-3.5 w-3.5" /> {hero.eyebrow}</Badge> : <Badge tone="accent" className="mb-5"><Sparkles className="h-3.5 w-3.5" /> Multi-account workspaces for Windows</Badge>}
+                {hero.eyebrow ? (
+                  <Badge tone="accent" className="mb-5 max-w-full text-center">
+                    <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                    <span className="text-balance">{hero.eyebrow}</span>
+                  </Badge>
+                ) : (
+                  <Badge tone="accent" className="mb-5 max-w-full text-center">
+                    <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                    <span className="text-balance">
+                      Multi-account workspaces for Windows, Linux &amp; macOS
+                    </span>
+                  </Badge>
+                )}
                 <motion.h1
                   initial={{ opacity: 0, y: 16 }}
                   animate={{ opacity: 1, y: 0 }}
@@ -177,43 +198,38 @@ export function Landing() {
                     Download for desktop
                   </p>
                   <div className="mt-3 grid gap-3 sm:grid-cols-3">
-                    {OS_DOWNLOADS.map(({ key, label, extension, Icon }) => {
+                    {OS_DOWNLOADS.map(({ key, label, extension, Icon }, index) => {
                       const release = releasesByPlatform[key];
                       const available = Boolean(release?.downloadAvailable && release?.downloadUrl);
                       const primary = detectedOs === key;
+                      const downloading = downloadingOs === key;
                       const content = (
                         <>
-                          <span
-                            className={cn(
-                              'inline-flex h-10 w-10 items-center justify-center rounded-xl border',
-                              primary
-                                ? 'border-white/30 bg-white/15'
-                                : 'border-line bg-elevated text-ink'
-                            )}
-                          >
-                            <Icon className="h-5 w-5" />
-                          </span>
-                          <span className="min-w-0 flex-1 text-left">
-                            <span className="block text-sm font-semibold">{label}</span>
-                            <span
-                              className={cn(
-                                'mt-0.5 block text-xs',
-                                primary ? 'text-white/80 dark:text-slate-900/70' : 'text-muted'
-                              )}
-                            >
-                              {available
-                                ? `${installerExtension(release, extension)}${
-                                    release.version ? ` · v${release.version}` : ''
-                                  }`
-                                : 'Coming Soon'}
+                          <span className="os-download__inner">
+                            <span className="os-download__icon">
+                              <Icon className="h-5 w-5" />
                             </span>
+                            <span className="os-download__text text-left">
+                              <span className="os-download__label text-sm font-semibold">{label}</span>
+                              <span className="os-download__meta mt-0.5 block text-xs">
+                                {available
+                                  ? `${installerExtension(release, extension)}${
+                                      release.version ? ` · v${release.version}` : ''
+                                    }`
+                                  : 'Coming Soon'}
+                              </span>
+                            </span>
+                            {available ? (
+                              downloading ? (
+                                <Loader2 className="os-download__arrow h-4 w-4 shrink-0 animate-spin" />
+                              ) : (
+                                <Download className="os-download__arrow h-4 w-4 shrink-0" />
+                              )
+                            ) : null}
                           </span>
-                          <Download
-                            className={cn(
-                              'h-4 w-4 shrink-0',
-                              primary ? 'opacity-90' : 'text-muted'
-                            )}
-                          />
+                          {primary && available ? (
+                            <span className="os-download__badge">Recommended</span>
+                          ) : null}
                         </>
                       );
 
@@ -222,11 +238,12 @@ export function Landing() {
                           key={key}
                           href={resolveApiUrl(release.downloadUrl)}
                           download
+                          onClick={() => handleDownloadStart(key)}
+                          style={{ animationDelay: `${index * 70}ms` }}
                           className={cn(
-                            'group flex items-center gap-3 rounded-2xl border p-3.5 transition-all duration-300 ease-smooth hover:-translate-y-0.5',
-                            primary
-                              ? 'border-accent/50 bg-accent text-white shadow-lift hover:shadow-lift dark:text-slate-950'
-                              : 'border-line bg-surface text-ink hover:border-accent/40 hover:shadow-lift'
+                            'os-download',
+                            `os-download--${key}`,
+                            primary && 'os-download--primary'
                           )}
                         >
                           {content}
@@ -237,7 +254,11 @@ export function Landing() {
                           type="button"
                           disabled
                           aria-disabled="true"
-                          className="flex cursor-not-allowed items-center gap-3 rounded-2xl border border-line bg-elevated/40 p-3.5 text-muted opacity-70"
+                          style={{ animationDelay: `${index * 70}ms` }}
+                          className={cn(
+                            'os-download os-download--disabled',
+                            `os-download--${key}`
+                          )}
                         >
                           {content}
                         </button>
@@ -727,7 +748,7 @@ export function Landing() {
                 <div className="mt-6 flex flex-wrap gap-2">
                   {latest?.downloadUrl ? (
                     <a href={resolveApiUrl(latest.downloadUrl)} className="btn-primary">
-                      <Download className="h-4 w-4" /> Download for Windows
+                      <Download className="h-4 w-4" /> Download for Desktop
                     </a>
                   ) : null}
                   <Link to="/releases" className="btn-outline">

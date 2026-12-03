@@ -54,8 +54,8 @@ export function DownloadPage() {
         title="MultiX 07 desktop client"
         description={
           release?.downloadAvailable
-            ? 'Download the latest Windows build directly from the official release channel.'
-            : 'The Windows build is being prepared. Join the notify list and we will email you the moment it is ready.'
+            ? 'Download the latest desktop build directly from the official release channel.'
+            : 'The desktop build is being prepared. Join the notify list and we will email you the moment it is ready.'
         }
       />
 
@@ -95,7 +95,7 @@ export function DownloadPage() {
             <div className="mt-6 flex flex-wrap gap-2">
               {release.downloadUrl ? (
                 <a href={resolveApiUrl(release.downloadUrl)} className="btn-primary">
-                  <Download className="h-4 w-4" /> Download for Windows ({release.installerType?.toUpperCase()})
+                  <Download className="h-4 w-4" /> Download for Desktop ({release.installerType?.toUpperCase()})
                 </a>
               ) : (
                 <Button variant="outline" loading={interest.isPending} onClick={() => interest.mutate()}>
@@ -117,7 +117,7 @@ export function DownloadPage() {
                   <Monitor className="h-5 w-5" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-semibold text-ink">Windows 10 / 11</h3>
+                  <h3 className="text-sm font-semibold text-ink">Windows, Linux &amp; macOS</h3>
                   <p className="text-xs text-muted">64-bit desktop application</p>
                 </div>
               </div>

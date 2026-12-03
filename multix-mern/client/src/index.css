@@ -229,10 +229,298 @@
     @apply rounded bg-elevated px-1.5 py-0.5 text-sm text-ink;
   }
 
+  /* Hero OS download buttons */
+  .os-download {
+    --os-surface: #ffffff;
+    --os-border: #e2e8f0;
+    --os-border-width: 1px;
+    --os-fg: #0f172a;
+    --os-meta: #64748b;
+    --os-icon-bg: #eef2ff;
+    --os-icon-fg: #4f46e5;
+    --os-icon-border: rgba(99, 102, 241, 0.18);
+    --os-arrow: #94a3b8;
+    --os-arrow-hover: #4f46e5;
+    --os-hover-surface: #f5f7ff;
+    --os-hover-border: #6366f1;
+    --os-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    --os-shadow-hover: 0 10px 24px -12px rgba(79, 70, 229, 0.22);
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    align-items: center;
+    min-width: min(210px, 100%);
+    overflow: visible;
+    border-radius: 1.25rem;
+    border: var(--os-border-width) solid var(--os-border);
+    padding: 0.875rem;
+    text-align: left;
+    background-color: var(--os-surface);
+    color: var(--os-fg);
+    box-shadow: var(--os-shadow);
+    transform: translateY(0);
+    transition:
+      transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    animation: os-download-enter 450ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    will-change: transform;
+  }
+
+  .os-download--primary {
+    --os-surface: #eef2ff;
+    --os-border: #6366f1;
+    --os-border-width: 1.5px;
+    --os-fg: #1e1b4b;
+    --os-meta: #6d6ac9;
+    --os-icon-bg: linear-gradient(135deg, #4f46e5, #6366f1);
+    --os-icon-fg: #ffffff;
+    --os-icon-border: transparent;
+    --os-arrow: #6366f1;
+    --os-arrow-hover: #ffffff;
+    --os-hover-surface: #4f46e5;
+    --os-hover-border: #4f46e5;
+    --os-shadow: 0 10px 26px -10px rgba(79, 70, 229, 0.28);
+    --os-shadow-hover: 0 14px 30px -8px rgba(79, 70, 229, 0.42);
+  }
+
+  .dark .os-download {
+    --os-surface: rgb(var(--surface));
+    --os-border: rgb(var(--line));
+    --os-fg: #f8fafc;
+    --os-meta: #94a3b8;
+    --os-icon-bg: rgba(99, 102, 241, 0.14);
+    --os-icon-fg: #a5b4fc;
+    --os-icon-border: rgba(129, 140, 248, 0.24);
+    --os-arrow: #94a3b8;
+    --os-arrow-hover: #a5b4fc;
+    --os-hover-surface: rgba(99, 102, 241, 0.12);
+    --os-hover-border: #6366f1;
+    --os-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+    --os-shadow-hover: 0 12px 28px -12px rgba(79, 70, 229, 0.5);
+  }
+
+  .dark .os-download--primary {
+    --os-surface: rgba(99, 102, 241, 0.14);
+    --os-border: #818cf8;
+    --os-fg: #f8fafc;
+    --os-meta: #a5b4fc;
+    --os-icon-bg: linear-gradient(135deg, #4f46e5, #6366f1);
+    --os-icon-fg: #ffffff;
+    --os-icon-border: transparent;
+    --os-arrow: #a5b4fc;
+    --os-arrow-hover: #ffffff;
+    --os-hover-surface: #4f46e5;
+    --os-hover-border: #6366f1;
+    --os-shadow: 0 10px 26px -10px rgba(79, 70, 229, 0.4);
+    --os-shadow-hover: 0 14px 30px -8px rgba(79, 70, 229, 0.5);
+  }
+
+  .os-download:not(.os-download--disabled):hover {
+    transform: translateY(-3px);
+  }
+
+  .os-download--primary:not(.os-download--disabled):hover {
+    background-color: var(--os-hover-surface);
+    border-color: var(--os-hover-border);
+    color: #ffffff;
+    box-shadow: var(--os-shadow-hover);
+  }
+
+  .os-download:not(.os-download--disabled):not(.os-download--primary):hover {
+    background-color: var(--os-hover-surface);
+    border-color: var(--os-hover-border);
+    box-shadow: var(--os-shadow-hover);
+  }
+
+  .os-download:not(.os-download--disabled):active {
+    transform: translateY(0) scale(0.985);
+    transition-duration: 120ms;
+  }
+
+  .os-download__inner {
+    position: relative;
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: 0.75rem;
+    overflow: hidden;
+    border-radius: inherit;
+  }
+
+  .os-download__icon {
+    display: inline-flex;
+    height: 2.5rem;
+    width: 2.5rem;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    border-radius: 0.75rem;
+    border: 1px solid var(--os-icon-border);
+    background: var(--os-icon-bg);
+    color: var(--os-icon-fg);
+    transition:
+      transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 220ms ease,
+      border-color 220ms ease,
+      color 220ms ease;
+  }
+
+  .os-download__text {
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .os-download__label {
+    display: block;
+    white-space: nowrap;
+  }
+
+  .os-download__meta {
+    color: var(--os-meta);
+    transition: color 220ms ease;
+  }
+
+  .os-download__arrow {
+    flex-shrink: 0;
+    color: var(--os-arrow);
+    opacity: 0.8;
+    transition:
+      transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      color 220ms ease,
+      opacity 220ms ease;
+  }
+
+  .os-download:not(.os-download--disabled):hover .os-download__icon {
+    transform: scale(1.06);
+  }
+
+  .os-download--primary:not(.os-download--disabled):hover .os-download__icon {
+    background: rgba(255, 255, 255, 0.18);
+    border-color: rgba(255, 255, 255, 0.35);
+    color: #ffffff;
+  }
+
+  .os-download:not(.os-download--disabled):not(.os-download--primary):hover .os-download__icon {
+    background: #4f46e5;
+    border-color: #4f46e5;
+    color: #ffffff;
+  }
+
+  .os-download--primary:not(.os-download--disabled):hover .os-download__meta {
+    color: rgba(255, 255, 255, 0.82);
+  }
+
+  .os-download:not(.os-download--disabled):hover .os-download__arrow {
+    transform: translateY(2px);
+    color: var(--os-arrow-hover);
+    opacity: 1;
+  }
+
+  .os-download__badge {
+    position: absolute;
+    top: -10px;
+    right: 14px;
+    z-index: 3;
+    display: inline-flex;
+    align-items: center;
+    border-radius: 999px;
+    background-color: #4f46e5;
+    padding: 0.2rem 0.5rem;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    line-height: 1;
+    text-transform: uppercase;
+    color: #ffffff;
+    white-space: nowrap;
+    box-shadow: 0 0 0 2px rgb(var(--canvas));
+  }
+
+  .os-download--disabled {
+    --os-surface: #f8fafc;
+    --os-border: #e2e8f0;
+    --os-fg: #64748b;
+    --os-meta: #94a3b8;
+    --os-icon-bg: #f1f5f9;
+    --os-icon-fg: #94a3b8;
+    --os-icon-border: #e2e8f0;
+    border-style: dashed;
+    opacity: 0.62;
+    cursor: not-allowed;
+    box-shadow: none;
+  }
+
+  .dark .os-download--disabled {
+    --os-surface: rgb(var(--surface));
+    --os-border: #334155;
+    --os-fg: #94a3b8;
+    --os-meta: #64748b;
+    --os-icon-bg: rgba(148, 163, 184, 0.12);
+    --os-icon-fg: #94a3b8;
+    --os-icon-border: rgba(148, 163, 184, 0.2);
+  }
+
+  .os-download__inner::after {
+    content: '';
+    position: absolute;
+    top: -20%;
+    bottom: -20%;
+    left: 0;
+    z-index: 1;
+    width: 45%;
+    pointer-events: none;
+    opacity: 0;
+    transform: translateX(-180%) skewX(-18deg);
+    background: linear-gradient(
+      100deg,
+      transparent 0%,
+      rgba(255, 255, 255, 0.15) 35%,
+      rgba(255, 255, 255, 0.65) 50%,
+      rgba(255, 255, 255, 0.15) 65%,
+      transparent 100%
+    );
+  }
+
+  .os-download:not(.os-download--disabled):hover .os-download__inner::after {
+    animation: os-download-sheen 550ms ease;
+  }
+
+  .os-download--disabled .os-download__inner::after {
+    display: none;
+  }
+
   .glass-nav {
     @apply border-b border-line/70 bg-canvas/75 backdrop-blur-xl;
   }
 
+}
+
+@keyframes os-download-enter {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes os-download-sheen {
+  0% {
+    opacity: 0;
+    transform: translateX(-180%) skewX(-18deg);
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(320%) skewX(-18deg);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -243,5 +531,20 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
+  }
+
+  .os-download,
+  .os-download:hover,
+  .os-download:active,
+  .os-download:hover .os-download__icon,
+  .os-download:hover .os-download__arrow {
+    animation: none !important;
+    transform: none !important;
+  }
+
+  .os-download__inner::after,
+  .os-download:hover .os-download__inner::after {
+    display: none !important;
+    animation: none !important;
   }
 }

@@ -27,10 +27,50 @@ const SECTION_FIELD = {
   ctaSection: 'ctaSection',
 };
 
+const LEGACY_WINDOWS_LABEL = 'Windows 10 / 11';
+const LEGACY_WINDOWS_EYEBROW = 'Multi-account workspaces for Windows';
+const LEGACY_WINDOWS_INSTALL_STEP = 'Install the Windows client and paste the code.';
+
+function syncLegacyWindowsDefaults(doc) {
+  let changed = false;
+
+  if (doc.hero?.eyebrow === LEGACY_WINDOWS_EYEBROW) {
+    doc.hero.eyebrow = 'Multi-account workspaces for Windows, Linux & macOS';
+    changed = true;
+  }
+
+  for (const badge of doc.hero?.trustBadges || []) {
+    if (badge.label === LEGACY_WINDOWS_LABEL) {
+      badge.label = 'Windows · Linux · macOS';
+      changed = true;
+    }
+  }
+
+  for (const step of doc.howItWorks?.steps || []) {
+    if (step.description === LEGACY_WINDOWS_INSTALL_STEP) {
+      step.description = 'Install the desktop client and paste the code.';
+      changed = true;
+    }
+  }
+
+  for (const item of doc.osSection?.items || []) {
+    if (item.name === LEGACY_WINDOWS_LABEL) {
+      item.name = 'Windows, Linux & macOS';
+      changed = true;
+    }
+  }
+
+  return changed;
+}
+
 async function getOrCreate() {
   let doc = await LandingContent.findOne({ key: 'default' });
   if (!doc) {
     doc = await LandingContent.create(defaultLanding);
+    return doc;
+  }
+  if (syncLegacyWindowsDefaults(doc)) {
+    await doc.save();
   }
   return doc;
 }

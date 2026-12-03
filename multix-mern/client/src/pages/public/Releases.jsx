@@ -58,7 +58,7 @@ export function Releases() {
             <div className="mt-5 flex flex-wrap gap-2">
               {latest.downloadUrl ? (
                 <a href={resolveApiUrl(latest.downloadUrl)} className="btn-primary">
-                  <Download className="h-4 w-4" /> Download for Windows
+                  <Download className="h-4 w-4" /> Download for Desktop
                 </a>
               ) : null}
               <Link to="/download" className={latest.downloadUrl ? 'btn-outline' : 'btn-primary'}>

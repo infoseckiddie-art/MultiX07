@@ -15,7 +15,7 @@ export const defaultLanding = {
     trustBadges: [
       { label: 'Free Basic plan', iconKey: 'check', visible: true },
       { label: 'No card required', iconKey: 'check', visible: true },
-      { label: 'Windows 10 / 11', iconKey: 'check', visible: true },
+      { label: 'Windows · Linux · macOS', iconKey: 'check', visible: true },
     ],
     previewTabs: [
       { platformKey: 'telegram', accountLabel: 'Telegram · Work Account', statusText: 'Active', visible: true },
@@ -28,7 +28,7 @@ export const defaultLanding = {
     steps: [
       { stepNumber: 1, title: 'Create account', description: 'Create your account with an email code.', iconKey: 'user', accent: 'indigo', visible: true },
       { stepNumber: 2, title: 'Copy invitation code', description: 'Copy your unique invitation code from the dashboard.', iconKey: 'key', accent: 'sky', visible: true },
-      { stepNumber: 3, title: 'Install client', description: 'Install the Windows client and paste the code.', iconKey: 'download', accent: 'emerald', visible: true },
+      { stepNumber: 3, title: 'Install client', description: 'Install the desktop client and paste the code.', iconKey: 'download', accent: 'emerald', visible: true },
       { stepNumber: 4, title: 'Open workspaces', description: 'Open a workspace per account and switch instantly.', iconKey: 'rocket', accent: 'violet', visible: true },
     ],
   },
@@ -70,7 +70,7 @@ export const defaultLanding = {
     title: '',
     subtitle: '',
     items: [
-      { name: 'Windows 10 / 11', statusLabel: 'Optimised desktop client', description: '', iconKey: 'monitor', accent: 'indigo', visible: true, sortOrder: 1 },
+      { name: 'Windows, Linux & macOS', statusLabel: 'Optimised desktop client', description: '', iconKey: 'monitor', accent: 'indigo', visible: true, sortOrder: 1 },
     ],
   },
   pricingSection: {
