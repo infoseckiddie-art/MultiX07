@@ -87,17 +87,24 @@ function normalizePlatformId(platform) {
 function translatorSettingsFor(account) {
   const platform = normalizePlatformId(account.platform);
   const stored = account.translatorSettings || {};
+  // Accept either `autoTranslate` or `outgoingAutoTranslate`; default ON.
+  const autoRaw = stored.autoTranslate !== undefined ? stored.autoTranslate : stored.outgoingAutoTranslate;
   return {
     enabled: stored.enabled === undefined
       ? TRANSLATOR_ON_BY_DEFAULT.has(platform)
       : stored.enabled === true,
-    autoTranslate: stored.autoTranslate === undefined ? true : stored.autoTranslate !== false,
-    outgoingLanguage: stored.outgoingLanguage || 'en',
-    incomingLanguage: stored.incomingLanguage || 'my',
+    // Outgoing auto-translate is independent of plan tier: it is passed through
+    // for Free and Pro users alike and is only skipped when explicitly disabled.
+    autoTranslate: autoRaw === undefined ? true : autoRaw !== false,
+    outgoingLanguage: stored.outgoingLanguage || stored.outgoingLang || 'en',
+    incomingLanguage: stored.incomingLanguage || stored.incomingLang || 'my',
   };
 }
 
 function translatorEnabledFor(account) {
+  // WhatsApp translation is always on for translatable accounts; other platforms
+  // honour the per-account toggle. No plan gating: Free and Pro users alike get
+  // outgoing + incoming live translation whenever it is enabled.
   if (normalizePlatformId(account.platform) === 'whatsapp') return true;
   return Boolean(translatorSettingsFor(account).enabled);
 }
@@ -141,7 +148,11 @@ export default function WebviewHost({ activeAccountId, accounts, onAccountChange
     const payload = {
       enabled: translatorEnabledFor(account),
       autoTranslate: settings.autoTranslate !== false,
+      // `outgoingLang` is what the webview translator reads for outgoing
+      // auto-translation (typed text -> outgoingLang). Passed for Free + Pro.
       outgoingLang: settings.outgoingLanguage,
+      // `outgoingLanguage` alias kept for older preloads.
+      outgoingLanguage: settings.outgoingLanguage,
       incomingLang: settings.incomingLanguage,
       platform,
     };

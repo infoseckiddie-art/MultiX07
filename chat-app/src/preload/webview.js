@@ -53,7 +53,49 @@ const WHATSAPP_EXCLUDE = [
   'svg',
   'path',
   'use',
+  '.quoted-mention',
+  '[data-testid="quoted-message"]',
+  '[data-testid="quoted-message-preview"]',
+  '[data-testid="msg-meta"]',
+  '[data-testid="msg-time"]',
+  '.message-time',
+  'time',
 ];
+
+// WhatsApp Web rotates/removes its semantic bubble classes and wraps the text
+// in different copyable-text structures depending on the build. Resolve both
+// the row and the text node from a resilient set instead of a single class.
+const WHATSAPP_MESSAGE_ROW_SELECTORS = [
+  '#main div.message-in',
+  '#main div.message-out',
+  '#main div[data-id^="true_"]',
+  '#main div[data-id^="false_"]',
+  '#main div[role="row"]',
+];
+const WHATSAPP_MESSAGE_ROW_SELECTOR = WHATSAPP_MESSAGE_ROW_SELECTORS.join(', ');
+// Row-level (no #main prefix) variant used by closest()/context helpers.
+const WHATSAPP_MESSAGE_ROW_CLOSEST_SELECTOR = [
+  'div.message-in',
+  'div.message-out',
+  'div[data-id^="true_"]',
+  'div[data-id^="false_"]',
+  'div[role="row"]',
+].join(', ');
+const WHATSAPP_TEXT_SELECTORS = [
+  'span.selectable-text',
+  'div.copyable-text span[dir="ltr"]',
+  'div.copyable-text span[dir="auto"]',
+  '.copyable-text span[dir="ltr"]',
+  '.copyable-text span[dir="auto"]',
+];
+const WHATSAPP_TEXT_SELECTOR = WHATSAPP_TEXT_SELECTORS.join(', ');
+const WHATSAPP_QUOTE_SELECTOR = [
+  'blockquote',
+  '.quoted-mention',
+  '[data-testid="quoted-message"]',
+  '[data-testid="quoted-message-preview"]',
+  '[data-testid="quoted-message-preview-container"]',
+].join(', ');
 
 const FACEBOOK_EXCLUDE = [
   '.multix-translation',
@@ -163,27 +205,53 @@ const FACEBOOK_SELECTORS = {
 const SELECTORS = {
   telegram: {
     incoming: [
-      '.bubble:not(.is-out) .message',
-      '.bubble:not(.is-out) .translatable-message',
-      '.Message:not(.own) .text-content',
+      '.bubble .message',
+      '.bubble .translatable-message',
+      '.Message .text-content',
     ],
+    // Telegram Web K + Web A active composer. Ordered most-specific first;
+    // a generic active contenteditable fallback is applied in
+    // getComposerFromNode/findVisibleComposer.
     composer: [
+      '.input-message-input[contenteditable="true"]',
       '.input-message-input:not(.input-message-input-fake)[contenteditable="true"]',
+      '.input-message-input[contenteditable="plaintext-only"]',
       '#editable-message-text[contenteditable="true"]',
+      '#editable-message-text',
+      'div[contenteditable="true"][data-peer-id]',
+      '.input-message-input-container [contenteditable="true"]',
+      '.chat-input [contenteditable="true"]',
+      '.input-message-container [contenteditable="true"]',
     ],
-    sendButton: ['button.btn-send', '.btn-send'],
+    sendButton: [
+      'button.btn-send',
+      '.btn-send',
+      'button[aria-label="Send message"]',
+      'button[aria-label="Send"]',
+      '[data-testid="send"]',
+    ],
     exclude: TELEGRAM_EXCLUDE,
   },
   whatsapp: {
-    incoming: ['div.message-in span.selectable-text.copyable-text'],
+    incoming: [
+      ...WHATSAPP_MESSAGE_ROW_SELECTORS,
+      ...WHATSAPP_TEXT_SELECTORS,
+    ],
+    // WhatsApp Web Lexical composer. `data-tab="10"` is WhatsApp's stable
+    // hook for the active message input.
     composer: [
       'footer div[contenteditable="true"][role="textbox"]',
+      'div[contenteditable="true"][data-tab="10"]',
       'div[contenteditable="true"][role="textbox"]',
+      'footer [contenteditable="true"]',
+      '#main footer [contenteditable="true"]',
     ],
     sendButton: [
       'button[data-testid="send"]',
       'button[aria-label="Send"]',
       'span[data-icon="send"]',
+      '[data-icon="send"]',
+      'button[aria-label="Send message"]',
     ],
     exclude: WHATSAPP_EXCLUDE,
   },
@@ -290,7 +358,13 @@ const CONTEXT_MAX = 4;
 
 const CONTEXT_SELECTORS = {
   telegram: ['.bubble', '.Message'],
-  whatsapp: ['div.message-in', 'div.message-out'],
+  whatsapp: [
+    'div.message-in',
+    'div.message-out',
+    'div[data-id^="true_"]',
+    'div[data-id^="false_"]',
+    'div[role="row"]',
+  ],
   facebook: [
     'div[role="main"] div[role="row"]',
     'div[role="main"] div[role="gridcell"]',
@@ -373,6 +447,8 @@ let lastObservedUrl = '';
 let lastConversationKey = '';
 let chatObserver = null;
 let chatObserverRoot = null;
+let whatsappMainObserver = null;
+let whatsappMainElement = null;
 let conversationTimers = [];
 let lastConversationLogAt = 0;
 let tiktokRouteActiveState = null;
@@ -602,6 +678,42 @@ function ensureChatObserver(root) {
   } catch {
     chatObserver = null;
     chatObserverRoot = null;
+  }
+}
+
+function currentWhatsAppMain() {
+  try { return document.querySelector('#main'); } catch { return null; }
+}
+
+// WhatsApp Web tears down and re-creates #main on every chat switch. Watch the
+// app shell (#app/body) so the new conversation is scanned immediately instead
+// of waiting for the next interval tick.
+function onWhatsAppShellMutations() {
+  if (!config.enabled || currentPlatform() !== 'whatsapp') return;
+  const main = currentWhatsAppMain();
+  if (main === whatsappMainElement) return;
+  whatsappMainElement = main;
+  ensureChatObserver(main);
+  if (!main) return;
+  log('whatsapp #main mounted/replaced; rescanning visible messages');
+  checkConversationChange();
+  scheduleScan(0);
+  scheduleConversationScan();
+}
+
+function ensureWhatsAppMainObserver() {
+  if (whatsappMainObserver) return;
+  if (currentPlatform() !== 'whatsapp') return;
+  if (!config.enabled) return;
+  const root = document.body || document.querySelector('#app') || document.documentElement;
+  if (!root) return;
+  try {
+    whatsappMainObserver = new MutationObserver(onWhatsAppShellMutations);
+    whatsappMainObserver.observe(root, { childList: true, subtree: true });
+    whatsappMainElement = currentWhatsAppMain();
+  } catch {
+    whatsappMainObserver = null;
+    whatsappMainElement = null;
   }
 }
 
@@ -1004,7 +1116,7 @@ function contextTextFromNode(node, cfg) {
   if (platform === 'telegram') {
     textEl = node.querySelector('.message, .translatable-message, .text-content') || node;
   } else if (platform === 'whatsapp') {
-    textEl = node.querySelector('span.selectable-text.copyable-text') || node;
+    textEl = whatsappTextElementFrom(node) || node;
   } else if (isFacebookPlatform(platform)) {
     let best = null;
     node.querySelectorAll('div[dir="auto"]').forEach((candidate) => {
@@ -1035,6 +1147,7 @@ function contextRoleForNode(node, platform) {
     return 'them';
   }
   if (platform === 'whatsapp') {
+    if (node.closest && node.closest('.message-out, div[data-id^="true_"]')) return 'me';
     if (node.classList && node.classList.contains('message-out')) return 'me';
     return 'them';
   }
@@ -1057,10 +1170,23 @@ function contextRoleForNode(node, platform) {
   return 'them';
 }
 
+function isOutgoingMessageElement(element, platform) {
+  if (!element || !element.closest) return false;
+  try {
+    if (platform === 'telegram') {
+      return Boolean(element.closest('.bubble.is-out, .bubble.own, .Message.own, .Message.is-out'));
+    }
+    if (platform === 'whatsapp') {
+      return Boolean(element.closest('.message-out, div[data-id^="true_"]'));
+    }
+  } catch { /* ignore */ }
+  return false;
+}
+
 function contextAnchorFor(element, platform) {
   if (!element || !element.closest) return null;
   let selector = '.bubble, .Message';
-  if (platform === 'whatsapp') selector = 'div.message-in, div.message-out';
+  if (platform === 'whatsapp') selector = WHATSAPP_MESSAGE_ROW_CLOSEST_SELECTOR;
   else if (isFacebookPlatform(platform)) selector = 'div[role="row"], div[role="gridcell"]';
   else if (platform === 'discord') selector = 'li[id^="chat-messages-"]';
   else if (platform === 'instagram') selector = 'div[role="row"], div[role="gridcell"]';
@@ -1270,6 +1396,58 @@ function createGmailPanel(translated, targetLang, meta = {}) {
   return panel;
 }
 
+function parseRgbColor(value) {
+  const match = String(value || '').match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s/]+([\d.]+))?/i);
+  if (!match) return null;
+  return {
+    r: Number(match[1]),
+    g: Number(match[2]),
+    b: Number(match[3]),
+    a: match[4] === undefined ? 1 : Number(match[4]),
+  };
+}
+
+// WhatsApp Web uses both a `.dark` class and dark CSS variables depending on
+// the build. Check the class first, then fall back to the opaque shell
+// background. Transparent ancestors are ignored so a light theme is not
+// misclassified as dark.
+function whatsappDarkTheme() {
+  try {
+    const root = document.documentElement;
+    const body = document.body;
+    if ((root && root.classList.contains('dark')) || (body && body.classList.contains('dark'))) {
+      return true;
+    }
+    const backgroundOf = (el) => {
+      if (!el) return null;
+      const rgb = parseRgbColor(getComputedStyle(el).backgroundColor);
+      return rgb && rgb.a >= 0.1 ? rgb : null;
+    };
+    const rgb = backgroundOf(document.querySelector('#app'))
+      || backgroundOf(body)
+      || backgroundOf(root);
+    if (rgb) {
+      const luminance = (0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b) / 255;
+      return luminance < 0.5;
+    }
+    if (typeof window.matchMedia === 'function') {
+      return window.matchMedia('(prefers-color-scheme: dark)').matches;
+    }
+  } catch { /* ignore */ }
+  return false;
+}
+
+// Insert the translation below the message text block inside the bubble, not
+// between the nested selectable-text spans.
+function whatsappTranslationAnchor(element) {
+  if (!element || !element.closest) return element;
+  try {
+    const copyable = element.closest('.copyable-text');
+    if (copyable && copyable !== element) return copyable;
+  } catch { /* ignore */ }
+  return element;
+}
+
 function appendTranslation(element, translated, targetLang, meta = {}) {
   removeTranslationFor(element);
   const platform = currentPlatform();
@@ -1323,6 +1501,24 @@ function appendTranslation(element, translated, targetLang, meta = {}) {
     line.style.borderTop = 'none';
     line.style.color = 'rgba(128, 128, 128, 0.95)';
     line.style.fontSize = '0.9em';
+  } else if (platform === 'whatsapp') {
+    // WhatsApp light/dark bubbles have different backgrounds; use an explicit
+    // readable secondary colour and a soft divider that survives both themes.
+    const dark = whatsappDarkTheme();
+    line.style.setProperty('display', 'block', 'important');
+    line.style.setProperty('clear', 'both', 'important');
+    line.style.setProperty('width', 'auto');
+    line.style.setProperty('max-width', '100%');
+    line.style.setProperty('box-sizing', 'border-box');
+    line.style.setProperty('margin-top', '4px');
+    line.style.setProperty('padding', '4px 4px 0');
+    line.style.setProperty('border-top', `1px solid ${dark ? 'rgba(233, 237, 239, 0.22)' : 'rgba(17, 27, 33, 0.14)'}`);
+    line.style.setProperty('color', dark ? '#e9edef' : '#54656f', 'important');
+    line.style.setProperty('font-size', '0.92em');
+    line.style.setProperty('line-height', '1.45');
+    line.style.setProperty('text-shadow', 'none');
+    line.style.setProperty('white-space', 'pre-wrap');
+    line.style.setProperty('word-break', 'break-word');
   } else if (platform === 'tiktok') {
     // TikTok's dark DM theme uses low-contrast grey text and its text wrappers
     // can clip overflow. Force a readable, self-contained block that survives
@@ -1346,6 +1542,22 @@ function appendTranslation(element, translated, targetLang, meta = {}) {
     line.style.setProperty('z-index', '1');
   }
 
+  if (isOutgoingMessageElement(element, platform)) {
+    line.classList.add(`${TRANSLATION_CLASS}-outgoing`);
+    line.setAttribute('data-mx-direction', 'out');
+    line.style.setProperty('display', 'block', 'important');
+    line.style.setProperty('clear', 'both', 'important');
+    line.style.setProperty('width', 'auto');
+    line.style.setProperty('max-width', '100%');
+    line.style.setProperty('box-sizing', 'border-box');
+    line.style.setProperty('position', 'relative');
+    line.style.setProperty('z-index', '1');
+    line.style.setProperty('color', 'inherit', 'important');
+    line.style.setProperty('border-top-color', 'currentColor', 'important');
+    line.style.setProperty('padding-bottom', '1.05em', 'important');
+    line.style.setProperty('text-shadow', 'none');
+  }
+
   if (targetLang === 'ar') {
     line.setAttribute('dir', 'rtl');
     line.style.direction = 'rtl';
@@ -1358,7 +1570,9 @@ function appendTranslation(element, translated, targetLang, meta = {}) {
   // On TikTok, inserting inside the text wrapper can be clipped by its
   // overflow/fixed height. Anchor the line after the whole message row so it
   // renders as a normal block inside the scrolling message list.
-  const anchor = platform === 'tiktok' ? (tiktokMessageRow(element) || element) : element;
+  const anchor = platform === 'tiktok'
+    ? (tiktokMessageRow(element) || element)
+    : (platform === 'whatsapp' ? whatsappTranslationAnchor(element) : element);
   const parent = anchor.parentNode;
   if (parent) parent.insertBefore(line, anchor.nextSibling);
   else anchor.appendChild(line);
@@ -1451,9 +1665,14 @@ async function translateIncoming(element, targetLang) {
     if (translationHash(currentOriginal, targetLang) !== hash) return;
 
     const finalTranslation = removeMessageTime(cleanText(translated));
-    if (!finalTranslation || finalTranslation.toLowerCase() === original.toLowerCase()) {
+    if (!finalTranslation) {
       markFailed(key);
       element.setAttribute('data-mx-state', 'failed');
+      return;
+    }
+    if (finalTranslation.toLowerCase().trim() === original.toLowerCase().trim()) {
+      markSettledWithoutBubble(element, targetLang, hash);
+      failedAttempts.delete(key);
       return;
     }
 
@@ -1659,10 +1878,114 @@ function collectTikTokChatTargets() {
   return found;
 }
 
+function isWhatsAppQuotedNode(node) {
+  if (!node || !node.closest) return false;
+  try {
+    return Boolean(node.closest(WHATSAPP_QUOTE_SELECTOR));
+  } catch {
+    return false;
+  }
+}
+
+// Canonical text element: prefer the selectable-text block, then the dir span,
+// then the copyable-text wrapper. Keeping this stable prevents the same message
+// from being queued once per nested selector.
+function canonicalWhatsAppTextElement(node) {
+  if (!node || !node.closest) return node;
+  try {
+    const selectable = node.closest('span.selectable-text');
+    if (selectable) return selectable;
+  } catch { /* ignore */ }
+  return node;
+}
+
+function whatsappTextElementFrom(row) {
+  if (!row || !row.querySelectorAll) return null;
+
+  const isUsable = (node) => {
+    if (!node || node.closest('.' + TRANSLATION_CLASS)) return false;
+    if (node.closest('[contenteditable="true"]')) return false;
+    if (isWhatsAppQuotedNode(node)) return false;
+    return true;
+  };
+
+  const selectors = [
+    'span.selectable-text',
+    '.copyable-text span[dir="ltr"]',
+    '.copyable-text span[dir="auto"]',
+    '.copyable-text',
+  ];
+
+  for (const selector of selectors) {
+    let nodes;
+    try { nodes = row.querySelectorAll(selector); } catch { continue; }
+    for (const node of nodes) {
+      if (!isUsable(node)) continue;
+      const text = cleanText(node.textContent || '');
+      if (!text || isTimeOnly(text)) continue;
+      return node;
+    }
+  }
+
+  // The row itself can be the text container (e.g. span.selectable-text).
+  for (const selector of selectors) {
+    try {
+      if (!row.matches || !row.matches(selector) || !isUsable(row)) continue;
+      const text = cleanText(row.textContent || '');
+      if (text && !isTimeOnly(text)) return row;
+    } catch { /* ignore */ }
+  }
+
+  return null;
+}
+
+// Collect both incoming (false_/.message-in) and outgoing (true_/.message-out)
+// WhatsApp messages. Returns text elements rather than rows so timestamps,
+// metadata and quoted previews never leak into the translation.
+function collectWhatsAppTargets() {
+  const rows = new Set();
+  try {
+    document.querySelectorAll(WHATSAPP_MESSAGE_ROW_SELECTOR).forEach((el) => rows.add(el));
+  } catch { /* ignore invalid selector */ }
+
+  const targets = new Set();
+  for (const row of rows) {
+    const textEl = whatsappTextElementFrom(row);
+    if (textEl) targets.add(canonicalWhatsAppTextElement(textEl));
+  }
+
+  // Defensive pass: text nodes whose row no longer exposes one of the stable
+  // row hooks above. Only accept nodes under #main and inside message context.
+  let nodes = [];
+  try { nodes = document.querySelectorAll(WHATSAPP_TEXT_SELECTOR); } catch { /* ignore */ }
+  for (const node of nodes) {
+    try {
+      if (!node.closest('#main')) continue;
+      if (isWhatsAppQuotedNode(node)) continue;
+      if (node.closest('.' + TRANSLATION_CLASS)) continue;
+      if (node.closest('[contenteditable="true"]')) continue;
+      if (!node.closest(WHATSAPP_MESSAGE_ROW_CLOSEST_SELECTOR + ', .copyable-text')) continue;
+      if (node.closest(WHATSAPP_MESSAGE_ROW_CLOSEST_SELECTOR)) continue; // already handled above
+      const text = cleanText(node.textContent || '');
+      if (!text || isTimeOnly(text)) continue;
+      targets.add(canonicalWhatsAppTextElement(node));
+    } catch { /* ignore */ }
+  }
+
+  return [...targets];
+}
+
 function collectIncomingTargets() {
   const cfg = selectorsForCurrentPlatform();
   if (!cfg) return [];
   const platform = currentPlatform();
+
+  // WhatsApp needs row + text resolution so both directions are found even when
+  // semantic bubble classes disappear after an SPA re-render.
+  if (platform === 'whatsapp') {
+    return collectWhatsAppTargets().filter((el) => isEligibleIncomingElement(el, platform));
+  }
+
   const candidates = [];
 
   for (const selector of cfg.incoming) {
@@ -1733,7 +2056,7 @@ function scanIncoming() {
 
   if (Date.now() - lastCandidateLogAt > 10000) {
     lastCandidateLogAt = Date.now();
-    log(`scan: ${targets.length} incoming candidate(s), target=${targetLang}`);
+    log(`scan: ${targets.length} candidate(s) for ${platform} (target=${targetLang})`);
   }
 
   pruneObservedTargets();
@@ -1772,6 +2095,30 @@ function onMutations(mutations) {
   }
 }
 
+// Is this element inside a rendered message bubble (not a composer)? Used to
+// avoid treating read-only/message contenteditables as the outgoing editor.
+function isInsideMessageBubble(element) {
+  if (!element || !element.closest) return false;
+  try {
+    return Boolean(element.closest(
+      '.bubble, .Message, .message-in, .message-out, [role="article"], [data-mx-state], .multix-translation'
+    ));
+  } catch {
+    return false;
+  }
+}
+
+function isEditableComposer(el) {
+  if (!el) return false;
+  if (el.isContentEditable) return true;
+  const ce = (el.getAttribute && el.getAttribute('contenteditable')) || '';
+  if (ce === 'true' || ce === 'plaintext-only' || ce === '') {
+    // `contenteditable=""` means true per spec.
+    return ce !== 'false';
+  }
+  return false;
+}
+
 function getComposerFromNode(node) {
   const cfg = selectorsForCurrentPlatform();
   if (!cfg) return null;
@@ -1784,6 +2131,18 @@ function getComposerFromNode(node) {
       if (found) return found;
     } catch { /* ignore */ }
   }
+  // Fallback: nearest active-composer contenteditable that is not inside a
+  // message bubble. Keeps outgoing translation working on Telegram K/A and
+  // WhatsApp even when class names rotate in SPA re-renders.
+  try {
+    let candidate = element.closest('[contenteditable="true"], [contenteditable="plaintext-only"]');
+    while (candidate) {
+      if (!isInsideMessageBubble(candidate) && !isTranslationNode(candidate)) return candidate;
+      candidate = candidate.parentElement
+        ? candidate.parentElement.closest('[contenteditable="true"], [contenteditable="plaintext-only"]')
+        : null;
+    }
+  } catch { /* ignore */ }
   return null;
 }
 
@@ -1794,10 +2153,19 @@ function findVisibleComposer() {
     try {
       const elements = document.querySelectorAll(selector);
       for (const el of elements) {
-        if (el.offsetParent !== null) return el;
+        if (isVisibleElement(el) && !isInsideMessageBubble(el)) return el;
       }
     } catch { /* ignore */ }
   }
+  // Fallback active composer contenteditable.
+  try {
+    const editables = document.querySelectorAll('[contenteditable="true"], [contenteditable="plaintext-only"]');
+    for (const el of editables) {
+      if (!isVisibleElement(el)) continue;
+      if (isInsideMessageBubble(el) || isTranslationNode(el)) continue;
+      if (isEditableComposer(el)) return el;
+    }
+  } catch { /* ignore */ }
   return null;
 }
 
@@ -1904,14 +2272,20 @@ function findComposerNearElement(element) {
   const cfg = selectorsForCurrentPlatform();
   if (!cfg || !element || !element.closest) return null;
   const scope = element.closest(
-    'form, [role="dialog"], [role="main"], [role="complementary"], [class*="chatContent"], [class*="channelTextArea"]'
+    'form, footer, [role="dialog"], [role="main"], [role="complementary"], '
+    + '[class*="chatContent"], [class*="channelTextArea"], [class*="input-message"], '
+    + '.chat-input, .chat-input-container, .input-message-container, #main, #column-center, .chat'
   );
-  if (!scope) return null;
-  for (const selector of cfg.composer) {
-    try {
-      const found = scope.querySelector(selector);
-      if (found && isVisibleElement(found)) return found;
-    } catch { /* ignore */ }
+  const scopes = [];
+  if (scope) scopes.push(scope);
+  scopes.push(document);
+  for (const scopeNode of scopes) {
+    for (const selector of cfg.composer) {
+      try {
+        const found = scopeNode.querySelector(selector);
+        if (found && isVisibleElement(found) && !isInsideMessageBubble(found)) return found;
+      } catch { /* ignore */ }
+    }
   }
   return null;
 }
@@ -2036,144 +2410,187 @@ async function waitForComposerMatch(composer, text, timeoutMs) {
   return composerTextMatches(composer, text);
 }
 
-async function setRichTextComposerText(composer, text) {
-  composer.focus();
-  selectAllContents(composer);
-  const pastePrevented = dispatchSyntheticPaste(composer, text);
-
-  if (await waitForComposerMatch(composer, text, pastePrevented ? 120 : 60)) {
-    dispatchInput(composer, text);
-    return;
-  }
-
-  selectAllContents(composer);
-  dispatchBeforeInput(composer, text, 'insertText');
-  let inserted = false;
+function clearComposerContent(composer) {
   try {
-    inserted = document.execCommand('insertText', false, text);
-  } catch {
-    inserted = false;
-  }
-  dispatchInput(composer, text);
-
-  if (inserted && await waitForComposerMatch(composer, text, 80)) return;
-  if (composerTextMatches(composer, text)) return;
-
-  try {
-    composer.textContent = text;
+    // Prefer removing current contents through the editor's own editing
+    // pipeline so app-internal state follows, then clear the DOM as a fallback.
+    selectAllContents(composer);
+    let cleared = false;
+    try { cleared = document.execCommand('delete', false, null); } catch { cleared = false; }
+    if (!cleared && cleanText(composer.innerText || composer.textContent || '')) {
+      composer.innerHTML = '';
+    }
   } catch { /* ignore */ }
-  dispatchInput(composer, text);
+}
+
+// Replace the full contents of a rich (contenteditable) composer with `text`,
+// keeping the app's own editor state (Telegram K/A, WhatsApp Lexical, …) in
+// sync. Strategies are tried in order and verified against the live DOM:
+//   1. select-all + synthetic ClipboardEvent('paste')   (Lexical/Telegram read paste)
+//   2. select-all + synthetic beforeinput + input       (Lexical insert path)
+//   3. select-all + document.execCommand('insertText')  (native editing pipeline)
+//   4. last resort: clear + DOM insert + synthetic beforeinput/input
+// Never relies on innerHTML for inserting text.
+async function setRichTextComposerText(composer, text) {
+  if (!composer) return false;
+  const value = String(text == null ? '' : text);
+  try { composer.focus(); } catch { /* ignore */ }
+
+  // --- Strategy 1: synthetic paste ---------------------------------------
+  selectAllContents(composer);
+  const pastePrevented = dispatchSyntheticPaste(composer, value);
+  if (await waitForComposerMatch(composer, value, pastePrevented ? 180 : 100)) {
+    dispatchInput(composer, value, 'insertReplacementText');
+    placeCaretAtEnd(composer);
+    return true;
+  }
+
+  // --- Strategy 2: synthetic beforeinput + input --------------------------
+  selectAllContents(composer);
+  dispatchBeforeInput(composer, value, 'insertText');
+  if (await waitForComposerMatch(composer, value, 120)) {
+    dispatchInput(composer, value, 'insertText');
+    placeCaretAtEnd(composer);
+    return true;
+  }
+
+  // --- Strategy 3: execCommand insertText ---------------------------------
+  selectAllContents(composer);
+  let inserted = false;
+  try { inserted = document.execCommand('insertText', false, value); } catch { inserted = false; }
+  if (await waitForComposerMatch(composer, value, inserted ? 150 : 120)) {
+    dispatchInput(composer, value, 'insertText');
+    placeCaretAtEnd(composer);
+    return true;
+  }
+
+  // --- Strategy 4: clear + DOM insert + synthetic events (last resort) ----
+  try {
+    clearComposerContent(composer);
+    if (value) {
+      const textNode = document.createTextNode(value);
+      composer.appendChild(textNode);
+    }
+  } catch { /* ignore */ }
+  selectAllContents(composer);
+  // Re-apply through editing pipeline if the raw DOM insert did not stick.
+  if (!composerTextMatches(composer, value)) {
+    try { document.execCommand('insertText', false, value); } catch { /* ignore */ }
+  }
+  dispatchBeforeInput(composer, value, 'insertText');
+  dispatchInput(composer, value, 'insertText');
   placeCaretAtEnd(composer);
+  return composerTextMatches(composer, value);
 }
 
 async function setComposerText(composer, text) {
-  if (!composer) return;
-  const platform = currentPlatform();
+  if (!composer) return false;
   try {
-    composer.focus();
+    try { composer.focus(); } catch { /* ignore */ }
     if (composer.matches && composer.matches('textarea')) {
       const descriptor = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
       if (descriptor && descriptor.set) descriptor.set.call(composer, text);
       else composer.value = text;
       composer.dispatchEvent(new Event('input', { bubbles: true }));
-      return;
+      composer.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: text }));
+      return true;
     }
-
-    if (
-      isFacebookPlatform(platform)
-      || platform === 'discord'
-      || platform === 'instagram'
-      || platform === 'tiktok'
-      || platform === 'gmail'
-    ) {
-      await setRichTextComposerText(composer, text);
-      return;
-    }
-
-    const selection = window.getSelection();
-    if (selection) {
-      const range = document.createRange();
-      range.selectNodeContents(composer);
-      selection.removeAllRanges();
-      selection.addRange(range);
-    }
-
-    let inserted = false;
-    try {
-      inserted = document.execCommand('insertText', false, text);
-    } catch { /* ignore */ }
-
-    if (!inserted) {
-      composer.textContent = text;
-    }
-
-    try {
-      composer.dispatchEvent(new InputEvent('input', {
-        bubbles: true,
-        cancelable: true,
-        inputType: 'insertText',
-        data: text,
-      }));
-    } catch { /* ignore */ }
+    // Every contenteditable platform (Telegram K/A, WhatsApp Lexical,
+    // Facebook, Discord, Instagram, TikTok, Gmail) uses the robust pipeline.
+    return await setRichTextComposerText(composer, text);
   } catch (err) {
     logError('setComposerText error', err && err.message);
+    return false;
   }
 }
 
+// Outgoing auto-translation runs whenever the translator is enabled, the
+// outgoing auto-translate toggle is on, and an outgoing target language is
+// set. It is never skipped in that case (source language is auto-detected).
+function outgoingTranslationEnabled() {
+  if (!config.enabled) return false;
+  if (config.autoTranslate === false) return false;
+  return Boolean(normalizeLang(config.outgoingLang, ''));
+}
+
+// Trigger the real send exactly once. `isSyntheticSend` re-entry flag swallows
+// our own re-dispatched events so this can never loop. Prefers clicking the
+// app's real Send button; otherwise dispatches a single synthetic Enter.
 function sendNow(composer, preferredButton) {
+  if (isSyntheticSend) return;
+  hidePreview();
   const usablePreferred = preferredButton && preferredButton.isConnected !== false ? preferredButton : null;
   let button = usablePreferred || findSendButton(composer);
   if (button && (button.disabled || button.getAttribute('aria-disabled') === 'true')) button = null;
 
-  if (button && typeof button.click === 'function') {
-    isSyntheticSend = true;
-    try { button.click(); } catch { isSyntheticSend = false; }
-    isSyntheticSend = false;
-    return;
-  }
-  if (!composer) return;
   isSyntheticSend = true;
   try {
-    const options = {
+    if (button && typeof button.click === 'function') {
+      button.click();
+      return;
+    }
+    if (!composer) return;
+    composer.dispatchEvent(new KeyboardEvent('keydown', {
       key: 'Enter',
       code: 'Enter',
       keyCode: 13,
       which: 13,
       bubbles: true,
       cancelable: true,
-    };
-    composer.dispatchEvent(new KeyboardEvent('keydown', options));
-    composer.dispatchEvent(new KeyboardEvent('keypress', options));
-    composer.dispatchEvent(new KeyboardEvent('keyup', options));
+    }));
   } catch { /* ignore */ } finally {
     isSyntheticSend = false;
   }
 }
 
 async function translateAndSend(composer, original, preferredButton) {
+  if (!composer) return;
+  if (isSendingTranslated) return; // re-entry guard: never loop on our own send
   const targetLang = normalizeLang(config.outgoingLang, 'en');
-  const sourceLang = detectLanguage(original);
+  const originalText = original && original.length ? original : getComposerText(composer);
+  if (!originalText) return;
+
   isSendingTranslated = true;
+  let textToSend = originalText;
+  const platform = currentPlatform();
   try {
-    log(`outgoing: ${original.length} chars ${sourceLang}->${targetLang}`);
-    if (sourceLang !== targetLang) {
-      const context = collectContext(null);
-      const translated = await callTranslate(original, targetLang, sourceLang, context);
-      const finalTranslation = cleanText(translated);
-      if (finalTranslation && finalTranslation.toLowerCase() !== original.toLowerCase()) {
-        await setComposerText(composer, finalTranslation);
-        log(`outgoing translated ${original.length} chars ${sourceLang}->${targetLang}`);
-        const richEditor = isFacebookPlatform(currentPlatform())
-          || ['discord', 'instagram', 'tiktok', 'gmail'].includes(currentPlatform());
-        await sleep(richEditor ? 180 : 120);
-      } else {
-        log(`outgoing translation returned no change ${sourceLang}->${targetLang}`);
+    log(`outgoing: ${originalText.length} chars auto->${targetLang} (${platform})`);
+
+    if (outgoingTranslationEnabled()) {
+      let translated = false;
+      try {
+        const context = collectContext(null);
+        // auto -> outgoingLang: let the provider detect the typed language.
+        const result = await callTranslate(originalText, targetLang, 'auto', context);
+        const finalTranslation = cleanText(result);
+        if (finalTranslation) {
+          textToSend = finalTranslation;
+          translated = true;
+          log(`outgoing translated ${originalText.length} chars auto->${targetLang} (${platform})`);
+        } else {
+          log(`outgoing translation returned no change auto->${targetLang} (${platform})`);
+        }
+      } catch (err) {
+        // Never block sending on a translation failure; send what was typed.
+        logError('outgoing translation failed', `auto->${targetLang}:`, err && err.message ? err.message : err);
+        textToSend = originalText;
+        translated = false;
+      }
+
+      // Replace the editor content cleanly so the app's internal editor state
+      // matches what we will send. Only rewrite when we actually have a
+      // translation; on failure/no-change we send what was typed untouched.
+      if (translated && cleanText(textToSend)) {
+        await setComposerText(composer, textToSend);
+        // Let the app's own editor state settle before triggering send.
+        await sleep(platform === 'whatsapp' ? 200 : 140);
       }
     }
-    sendNow(composer, preferredButton);
+
+    sendNow(composer, preferredButton); // exactly once
   } catch (err) {
-    logError('outgoing translation failed', `${sourceLang}->${targetLang}:`, err && err.message ? err.message : err);
-    sendNow(composer, preferredButton);
+    logError('outgoing translation failed', `auto->${targetLang}:`, err && err.message ? err.message : err);
+    try { sendNow(composer, preferredButton); } catch { /* ignore */ }
   } finally {
     setTimeout(() => { isSendingTranslated = false; }, 700);
   }
@@ -2200,10 +2617,8 @@ function onKeyDown(event) {
     return;
   }
 
-  if (isSyntheticSend) {
-    isSyntheticSend = false;
-    return;
-  }
+  // Re-entry guard: swallow events we re-dispatched for the actual send.
+  if (isSyntheticSend) return;
   const isEnter =
     event.key === 'Enter' &&
     !event.shiftKey &&
@@ -2236,10 +2651,8 @@ function onKeyDown(event) {
 
 function onClick(event) {
   if (!config.enabled) return;
-  if (isSyntheticSend) {
-    isSyntheticSend = false;
-    return;
-  }
+  // Re-entry guard: swallow events we re-dispatched for the actual send.
+  if (isSyntheticSend) return;
 
   const cfg = selectorsForCurrentPlatform();
   if (!cfg) return;
@@ -2284,7 +2697,10 @@ function onRouteChange() {
   if (!config.enabled) return;
   ensureObserver();
   // Telegram (K/A) and WhatsApp are SPAs; URL/hash changes mean a conversation
-  // was opened or switched. Re-detect + immediately scan existing messages.
+  // was opened or switched. Listeners are document/window-level (not per-node)
+  // so they survive re-renders, but re-assert + re-attach defensively and
+  // re-resolve the active composer lazily at event time. Never breaks outgoing.
+  reattachListeners();
   checkConversationChange();
   scheduleScan(0);
 }
@@ -2295,10 +2711,134 @@ function onVisibilityChange() {
   scheduleScan(120);
 }
 
+// ---- Live outgoing translation preview (optional UX) ----------------------
+// While typing in the composer, debounced ~400ms, show a lightweight,
+// non-intrusive floating bar above the input displaying the live translation
+// into `outgoingLang`. Purely informational; never blocks sending and never
+// mutates the composer. Built with createElement/textContent only.
+const PREVIEW_ID = 'multix-outgoing-preview';
+const PREVIEW_DEBOUNCE_MS = 400;
+let previewEl = null;
+let previewTimer = null;
+let previewSeq = 0;
+
+function hidePreview() {
+  if (previewTimer) { clearTimeout(previewTimer); previewTimer = null; }
+  previewSeq += 1;
+  if (previewEl) {
+    try { previewEl.remove(); } catch { /* ignore */ }
+    previewEl = null;
+  }
+}
+
+function positionPreview(composer) {
+  if (!previewEl || !composer) return;
+  let rect = null;
+  try { rect = composer.getBoundingClientRect(); } catch { rect = null; }
+  if (!rect) return;
+  const margin = 8;
+  const width = Math.max(180, Math.min(rect.width, (window.innerWidth || 360) - 16));
+  previewEl.style.left = `${Math.max(8, rect.left)}px`;
+  previewEl.style.width = `${width}px`;
+  // Float just above the composer.
+  const height = previewEl.offsetHeight || 0;
+  previewEl.style.top = `${Math.max(8, rect.top - height - margin)}px`;
+}
+
+function showPreview(composer, translated, targetLang) {
+  if (!document.body) return;
+  if (!previewEl) {
+    previewEl = document.createElement('div');
+    previewEl.id = PREVIEW_ID;
+    previewEl.className = 'multix-outgoing-preview';
+    previewEl.setAttribute('aria-hidden', 'true');
+    previewEl.style.position = 'fixed';
+    previewEl.style.zIndex = '2147483000';
+    previewEl.style.pointerEvents = 'none';
+    previewEl.style.boxSizing = 'border-box';
+    previewEl.style.padding = '6px 10px';
+    previewEl.style.borderRadius = '10px';
+    previewEl.style.background = 'rgba(20, 20, 24, 0.92)';
+    previewEl.style.color = '#fff';
+    previewEl.style.fontSize = '12px';
+    previewEl.style.lineHeight = '1.45';
+    previewEl.style.boxShadow = '0 4px 18px rgba(0,0,0,0.28)';
+    previewEl.style.border = '1px solid rgba(255,255,255,0.12)';
+    previewEl.style.whiteSpace = 'pre-wrap';
+    previewEl.style.wordBreak = 'break-word';
+    previewEl.style.maxHeight = '120px';
+    previewEl.style.overflow = 'hidden';
+
+    const label = document.createElement('div');
+    label.setAttribute('data-role', 'label');
+    label.style.fontSize = '10px';
+    label.style.fontWeight = '600';
+    label.style.opacity = '0.7';
+    label.style.marginBottom = '3px';
+    label.style.letterSpacing = '0.02em';
+
+    const bodyEl = document.createElement('div');
+    bodyEl.setAttribute('data-role', 'text');
+
+    previewEl.appendChild(label);
+    previewEl.appendChild(bodyEl);
+    document.body.appendChild(previewEl);
+  }
+
+  const langLabel = `-> ${String(targetLang || '').toUpperCase()}`;
+  const labelNode = previewEl.querySelector('[data-role="label"]');
+  const textNode = previewEl.querySelector('[data-role="text"]');
+  if (labelNode) labelNode.textContent = `MultiX ${langLabel}`;
+  if (textNode) textNode.textContent = translated;
+  positionPreview(composer);
+}
+
+function schedulePreview(composer) {
+  if (previewTimer) clearTimeout(previewTimer);
+  previewTimer = setTimeout(() => { void updatePreview(composer); }, PREVIEW_DEBOUNCE_MS);
+}
+
+async function updatePreview(composer) {
+  if (!composer || composer.isConnected === false) { hidePreview(); return; }
+  if (!outgoingTranslationEnabled()) { hidePreview(); return; }
+  if (isSendingTranslated || isSyntheticSend) { hidePreview(); return; } // not while we're sending
+  const text = getComposerText(composer);
+  if (!text) { hidePreview(); return; }
+
+  const seq = ++previewSeq;
+  const targetLang = normalizeLang(config.outgoingLang, 'en');
+  try {
+    // Skip preview when the typed text already matches the target language.
+    const translated = await callTranslate(text, targetLang, 'auto', []);
+    if (seq !== previewSeq) return; // a newer keystroke superseded this one
+    const cleaned = cleanText(translated);
+    if (!cleaned) { hidePreview(); return; }
+    showPreview(composer, cleaned, targetLang);
+  } catch {
+    hidePreview();
+  }
+}
+
+function onPreviewInput(event) {
+  if (!outgoingTranslationEnabled()) { hidePreview(); return; }
+  if (isSendingTranslated || isSyntheticSend) return; // don't react to our own edits
+  let element = event.target;
+  if (element && element.nodeType === 3) element = element.parentElement;
+  const composer = getComposerFromNode(element);
+  if (!composer) { hidePreview(); return; }
+  const text = getComposerText(composer);
+  if (!text) { hidePreview(); return; }
+  schedulePreview(composer);
+}
+
 function attachListeners() {
   if (listenersAttached) return;
-  window.addEventListener('keydown', onKeyDown, true);
-  window.addEventListener('click', onClick, true);
+  // Document-level event DELEGATION in the CAPTURE phase. We never bind to
+  // individual composer/send nodes, so SPA chat switches, re-renders and
+  // replaced editors on Telegram/WhatsApp can't break outgoing translation.
+  document.addEventListener('keydown', onKeyDown, true);
+  document.addEventListener('click', onClick, true);
+  document.addEventListener('input', onPreviewInput, true);
   window.addEventListener('popstate', onRouteChange, true);
   window.addEventListener('hashchange', onRouteChange, true);
   document.addEventListener('visibilitychange', onVisibilityChange, true);
@@ -2307,12 +2847,19 @@ function attachListeners() {
 
 function detachListeners() {
   if (!listenersAttached) return;
-  window.removeEventListener('keydown', onKeyDown, true);
-  window.removeEventListener('click', onClick, true);
+  document.removeEventListener('keydown', onKeyDown, true);
+  document.removeEventListener('click', onClick, true);
+  document.removeEventListener('input', onPreviewInput, true);
   window.removeEventListener('popstate', onRouteChange, true);
   window.removeEventListener('hashchange', onRouteChange, true);
   document.removeEventListener('visibilitychange', onVisibilityChange, true);
   listenersAttached = false;
+  hidePreview();
+}
+
+function reattachListeners() {
+  detachListeners();
+  attachListeners();
 }
 
 function clearInitialScans() {
@@ -2344,6 +2891,7 @@ function ensureObserver() {
     observer.observe(root, { childList: true, subtree: true, characterData: true });
   }
   ensureIntersectionObserver();
+  ensureWhatsAppMainObserver();
 }
 
 function start() {
@@ -2384,6 +2932,7 @@ function start() {
 
 function stop() {
   started = false;
+  hidePreview();
   clearTimeout(scanTimer);
   scanTimer = null;
   clearInitialScans();
@@ -2402,6 +2951,11 @@ function stop() {
     chatObserver = null;
   }
   chatObserverRoot = null;
+  if (whatsappMainObserver) {
+    whatsappMainObserver.disconnect();
+    whatsappMainObserver = null;
+  }
+  whatsappMainElement = null;
   observedElements.clear();
   translationQueue.length = 0;
   queuedElements.clear();
@@ -2443,11 +2997,17 @@ function applyConfig(next = {}) {
   const previousPlatform = config.platform;
   const hostPlatform = currentPlatform();
 
+  // `autoTranslate` controls outgoing auto-translation too; only an explicit
+  // `false` disables it. `outgoingLang` (a.k.a. `outgoingLanguage`) must be a
+  // non-empty target; `autoTranslate`/`outgoingAutoTranslate` are both honoured.
+  const autoTranslateRaw = next.autoTranslate !== undefined
+    ? next.autoTranslate
+    : (next.outgoingAutoTranslate !== undefined ? next.outgoingAutoTranslate : true);
   config = {
     enabled: next.enabled === true,
-    autoTranslate: next.autoTranslate === undefined ? true : next.autoTranslate === true,
-    outgoingLang: normalizeLang(next.outgoingLang, 'en'),
-    incomingLang: normalizeLang(next.incomingLang, 'my'),
+    autoTranslate: autoTranslateRaw === undefined ? true : autoTranslateRaw === true,
+    outgoingLang: normalizeLang(next.outgoingLang !== undefined ? next.outgoingLang : next.outgoingLanguage, 'en'),
+    incomingLang: normalizeLang(next.incomingLang !== undefined ? next.incomingLang : next.incomingLanguage, 'my'),
     platform: hostPlatform,
   };
 
