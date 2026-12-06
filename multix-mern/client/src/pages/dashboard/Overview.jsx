@@ -82,8 +82,8 @@ export function Overview() {
         />
         <StatCard
           label="Connected accounts"
-          value={meta ? `${meta.used} / ${meta.max === 0 ? '∞' : meta.max}` : '—'}
-          hint="Plan allowance"
+          value={meta ? meta.used : '—'}
+          hint={meta?.max === 0 ? 'Unlimited per platform' : `${meta?.max ?? 3} per platform`}
           icon={Layers}
           tone="success"
         />
@@ -139,7 +139,7 @@ export function Overview() {
                   <Layers className="h-3.5 w-3.5" /> Account limit
                 </p>
                 <p className="mt-2 text-sm font-medium text-ink">
-                  {meta?.max === 0 ? 'Unlimited accounts' : `${meta?.max ?? 3} accounts`}
+                  {meta?.max === 0 ? 'Unlimited accounts' : `${meta?.max ?? 3} accounts per platform`}
                 </p>
                 <p className="mt-1 text-xs text-muted">Upgrade any time with an invite code.</p>
               </div>

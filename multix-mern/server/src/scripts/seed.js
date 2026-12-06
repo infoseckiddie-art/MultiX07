@@ -20,7 +20,7 @@ const plans = [
     currency: 'MMK',
     period: 'lifetime',
     features: [
-      'Up to 3 accounts support',
+      'Up to 3 accounts per platform',
       'Lifetime free access',
       'Basic session isolation',
       'Community support',

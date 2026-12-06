@@ -25,8 +25,39 @@ function accountPrefsKey(accountId) {
   return `account:${accountId}`;
 }
 
+const PLATFORM_ALIASES = {
+  telegram: 'telegram',
+  telegramweb: 'telegram',
+  tg: 'telegram',
+  whatsapp: 'whatsapp',
+  whatsappweb: 'whatsapp',
+  wa: 'whatsapp',
+  gmail: 'gmail',
+  googlemail: 'gmail',
+  mail: 'gmail',
+  facebook: 'facebook',
+  fb: 'facebook',
+  messenger: 'messenger',
+  msgr: 'messenger',
+  facebookmessenger: 'messenger',
+  instagram: 'instagram',
+  insta: 'instagram',
+  ig: 'instagram',
+  tiktok: 'tiktok',
+  discord: 'discord',
+  dc: 'discord',
+};
+
+function normalizePlatform(value) {
+  const raw = String(value || '').trim().toLowerCase();
+  if (!raw) return '';
+  const compact = raw.replace(/[\s_.-]+/g, '');
+  return PLATFORM_ALIASES[raw] || PLATFORM_ALIASES[compact] || raw;
+}
+
 function inferPlatform({ platformUrl = '', partitionName = '', platform = '' } = {}) {
-  if (platform) return platform;
+  const explicit = normalizePlatform(platform);
+  if (explicit) return explicit;
   const source = `${platformUrl} ${partitionName}`.toLowerCase();
   if (source.includes('telegram')) return 'telegram';
   if (source.includes('whatsapp')) return 'whatsapp';
@@ -41,7 +72,8 @@ function inferPlatform({ platformUrl = '', partitionName = '', platform = '' } =
 
 function defaultTranslatorSettings(platform) {
   return {
-    enabled: platform === 'whatsapp',
+    enabled: platform === 'telegram' || platform === 'whatsapp',
+    autoTranslate: true,
     outgoingLanguage: 'en',
     incomingLanguage: 'my',
   };
@@ -85,7 +117,31 @@ function register(ipcMain, wrap, { apiClient, sessionStore, config, networkManag
     'accounts:create',
     wrap(async (raw = {}) => {
       const parsed = CreateAccountBody.parse(raw);
+      const platform = inferPlatform({
+        platform: parsed.platform,
+        platformUrl: parsed.platformUrl,
+        partitionName: parsed.partitionName,
+      });
+
+      const user = sessionStore.getUser();
+      const configuredMax = Number(user && user.maxAccounts);
+      const max = Number.isFinite(configuredMax) ? configuredMax : 3;
+      if (max !== 0) {
+        const { accounts } = await apiClient.accounts();
+        const platformCount = accounts.filter(
+          (account) => inferPlatform(account) === platform
+        ).length;
+        if (platformCount >= max) {
+          return {
+            success: false,
+            code: 'FORBIDDEN',
+            error: `Free/Basic plan allows up to ${max} accounts per platform. Upgrade to Pro for unlimited accounts.`,
+          };
+        }
+      }
+
       const created = await apiClient.createAccount({
+        platform,
         accountName: parsed.accountName,
         partitionName: parsed.partitionName,
         platformUrl: parsed.platformUrl,

@@ -791,7 +791,7 @@ export function Landing() {
         <div className="space-y-3 text-sm text-muted">
           <p>Basic is free forever and includes:</p>
           <ul className="space-y-2">
-            {['Up to 3 connected accounts', 'Isolated workspaces', 'Session security controls', 'Release notifications'].map(
+            {['Up to 3 accounts per platform', 'Isolated workspaces', 'Session security controls', 'Release notifications'].map(
               (item) => (
                 <li key={item} className="flex items-center gap-2">
                   <Check className="h-4 w-4 text-success" /> {item}

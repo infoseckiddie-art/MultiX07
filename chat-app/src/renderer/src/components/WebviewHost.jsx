@@ -78,20 +78,31 @@ async function callTranslateApi(text, targetLang, sourceLang, context) {
   throw new Error('translation bridge unavailable');
 }
 
+const TRANSLATOR_ON_BY_DEFAULT = new Set(['telegram', 'whatsapp']);
+
+function normalizePlatformId(platform) {
+  return String(platform || '').trim().toLowerCase();
+}
+
 function translatorSettingsFor(account) {
-  return account.translatorSettings || {
-    enabled: account.platform === 'whatsapp',
-    outgoingLanguage: 'en',
-    incomingLanguage: 'my',
+  const platform = normalizePlatformId(account.platform);
+  const stored = account.translatorSettings || {};
+  return {
+    enabled: stored.enabled === undefined
+      ? TRANSLATOR_ON_BY_DEFAULT.has(platform)
+      : stored.enabled === true,
+    autoTranslate: stored.autoTranslate === undefined ? true : stored.autoTranslate !== false,
+    outgoingLanguage: stored.outgoingLanguage || 'en',
+    incomingLanguage: stored.incomingLanguage || 'my',
   };
 }
 
-function translatorEnabledFor(account, isPro) {
-  if (account.platform === 'whatsapp') return true;
-  return isPro ? Boolean(translatorSettingsFor(account).enabled) : false;
+function translatorEnabledFor(account) {
+  if (normalizePlatformId(account.platform) === 'whatsapp') return true;
+  return Boolean(translatorSettingsFor(account).enabled);
 }
 
-export default function WebviewHost({ activeAccountId, accounts, onAccountChange, isPro }) {
+export default function WebviewHost({ activeAccountId, accounts, onAccountChange }) {
   const containerRef = useRef(null);
   const viewElements = useRef(new Map());
   const webviewCleanupsRef = useRef(new Map());
@@ -99,7 +110,6 @@ export default function WebviewHost({ activeAccountId, accounts, onAccountChange
   const failedRef = useRef(new Set());
   const fallbackTimers = useRef(new Map());
   const accountsRef = useRef(accounts);
-  const isProRef = useRef(isPro);
   const [preloadUrl, setPreloadUrl] = useState('');
   const [loading, setLoading] = useState(() => new Set());
   const [errors, setErrors] = useState({});
@@ -107,7 +117,6 @@ export default function WebviewHost({ activeAccountId, accounts, onAccountChange
   const { setUnread, setStatus } = useAccountsStore();
 
   accountsRef.current = accounts;
-  isProRef.current = isPro;
 
   // Resolve the trusted, absolute file:// URL to dist/preload/webview.js.
   useEffect(() => {
@@ -126,13 +135,15 @@ export default function WebviewHost({ activeAccountId, accounts, onAccountChange
   const sendTranslatorConfig = useCallback((wv, accountId) => {
     if (!wv || !accountId) return;
     const account = accountsRef.current.find((item) => item.accountId === accountId);
-    if (!account || !isTranslatablePlatform(account.platform)) return;
+    const platform = account ? normalizePlatformId(account.platform) : '';
+    if (!account || !isTranslatablePlatform(platform)) return;
     const settings = translatorSettingsFor(account);
     const payload = {
-      enabled: translatorEnabledFor(account, isProRef.current),
+      enabled: translatorEnabledFor(account),
+      autoTranslate: settings.autoTranslate !== false,
       outgoingLang: settings.outgoingLanguage,
       incomingLang: settings.incomingLanguage,
-      platform: account.platform,
+      platform,
     };
     sendToWebview(wv, 'translator:config', payload);
   }, []);
@@ -149,9 +160,10 @@ export default function WebviewHost({ activeAccountId, accounts, onAccountChange
 
   const createWebview = useCallback((account) => {
     if (viewElements.current.has(account.accountId)) return viewElements.current.get(account.accountId);
-    // The preload path must exist before navigation starts; otherwise the
-    // translator preload is never injected into the first page load.
-    if (!preloadUrl) return null;
+    const translatorPlatform = isTranslatablePlatform(account.platform);
+    // The translator preload is only attached to Telegram/WhatsApp. Other
+    // platforms load as plain webviews with no injected translation engine.
+    if (translatorPlatform && !preloadUrl) return null;
     const { document } = window;
     const accountId = account.accountId;
     // Use the platform config as the canonical URL so stored accounts created
@@ -160,7 +172,7 @@ export default function WebviewHost({ activeAccountId, accounts, onAccountChange
     const wv = document.createElement('webview');
     wv.id = `view_${accountId}`;
     wv.setAttribute('partition', account.partitionName);
-    if (preloadUrl) wv.setAttribute('preload', preloadUrl);
+    if (translatorPlatform && preloadUrl) wv.setAttribute('preload', preloadUrl);
     // contextIsolation on + sandbox off lets dist/preload/webview.js require
     // electron's ipcRenderer cleanly.
     wv.setAttribute('webpreferences', 'contextIsolation=yes, sandbox=no');
@@ -388,17 +400,19 @@ export default function WebviewHost({ activeAccountId, accounts, onAccountChange
     onAccountChange(accounts[0].accountId);
   }, [activeAccountId, accounts, onAccountChange]);
 
-  // Push live config updates whenever the account settings/pro status change
+  // Push live config updates whenever the account settings change
   // (toggle ON/OFF, outgoing/incoming language changes).
   useEffect(() => {
     viewElements.current.forEach((wv, id) => sendTranslatorConfig(wv, id));
-  }, [accounts, isPro, sendTranslatorConfig]);
+  }, [accounts, sendTranslatorConfig]);
 
   // Backfill the preload attribute if a webview was created before the URL
   // resolved. Main also enforces the same preload in will-attach-webview.
   useEffect(() => {
     if (!preloadUrl) return;
-    viewElements.current.forEach((wv) => {
+    viewElements.current.forEach((wv, id) => {
+      const account = accountsRef.current.find((item) => item.accountId === id);
+      if (!account || !isTranslatablePlatform(account.platform)) return;
       try {
         if (wv.getAttribute('preload') !== preloadUrl) wv.setAttribute('preload', preloadUrl);
       } catch { /* ignore */ }
@@ -445,7 +459,7 @@ export default function WebviewHost({ activeAccountId, accounts, onAccountChange
 
     // Clear badge for the now-active account.
     setUnread(activeAccountId, 0);
-  }, [activeAccountId, accounts, isPro, setUnread, createWebview, updateLoading, sendTranslatorConfig]);
+  }, [activeAccountId, accounts, setUnread, createWebview, updateLoading, sendTranslatorConfig]);
 
   const activeAccount = activeAccountId ? accounts.find((account) => account.accountId === activeAccountId) : null;
   const activeError = activeAccountId ? errors[activeAccountId] : null;

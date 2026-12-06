@@ -11,7 +11,8 @@ import {
 import { useAuthStore } from '@renderer/store/useAuthStore';
 import { useAccountsStore } from '@renderer/store/useAccountsStore';
 import { useUiStore } from '@renderer/store/useUiStore';
-import { daysRemaining, isProUser, isExpiredUser, accountLimit } from '@renderer/utils/plan';
+import { daysRemaining, isProUser, isExpiredUser, accountLimit, platformAccountCount } from '@renderer/utils/plan';
+import { PLATFORM_IDS } from '@renderer/config/platforms';
 import SectionCard from '@renderer/components/ui/SectionCard';
 import Badge from '@renderer/components/ui/Badge';
 import Button from '@renderer/components/ui/Button';
@@ -51,7 +52,11 @@ export default function ProfileView({ user }) {
   const expired = isExpiredUser(profile);
   const max = accountLimit(profile);
   const remaining = daysRemaining(profile.subscriptionExpiresAt);
-  const usage = max === 0 ? 100 : Math.min(100, Math.round((accounts.length / max) * 100));
+  const peakPerPlatform = PLATFORM_IDS.reduce(
+    (peak, platformId) => Math.max(peak, platformAccountCount(accounts, platformId)),
+    0
+  );
+  const usage = max === 0 ? 100 : Math.min(100, Math.round((peakPerPlatform / max) * 100));
 
   const copy = async (key, value) => {
     if (!value) return;
@@ -104,14 +109,14 @@ export default function ProfileView({ user }) {
             </div>
             <div className="mt-4">
               <div className="mb-1.5 flex items-center justify-between text-[10px] font-medium text-ink-muted">
-                <span>Account usage</span>
-                <span className="tabular-nums">{accounts.length}{max === 0 ? ' / ∞' : ` / ${max}`}</span>
+                <span>Account usage (per platform)</span>
+                <span className="tabular-nums">{accounts.length} total{max === 0 ? ' / ∞' : ` · ${max} per platform`}</span>
               </div>
               <Progress value={usage} tone={expired ? 'danger' : usage >= 100 ? 'warning' : 'accent'} />
             </div>
             <div className="mt-4">
               <DetailRow icon={CalendarDays} label="Expires">{formatDate(profile.subscriptionExpiresAt)}</DetailRow>
-              <DetailRow icon={Layers} label="Account limit" mono>{max === 0 ? 'Unlimited (Pro)' : max}</DetailRow>
+              <DetailRow icon={Layers} label="Account limit" mono>{max === 0 ? 'Unlimited (Pro)' : `${max} per platform`}</DetailRow>
               <DetailRow icon={ShieldCheck} label="Device slots" mono>1</DetailRow>
             </div>
           </SectionCard>

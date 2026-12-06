@@ -127,7 +127,7 @@ export default function ActivationView({ onActivated }) {
                 />
               </div>
               <p id="invite-code-hint" className="mt-1.5 text-[10px] leading-4 text-ink-muted">
-                Free/Basic allows up to 3 accounts. Pro unlocks unlimited accounts and the live translator.
+                Free/Basic allows up to 3 accounts per platform. Live translation works on every plan; Pro unlocks unlimited accounts.
               </p>
             </div>
 

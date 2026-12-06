@@ -5,7 +5,7 @@
 ============================================================= */
 
 import { useEffect, useRef, useState } from 'react';
-import { Trash2, Languages, Lock, ArrowLeftRight } from 'lucide-react';
+import { Trash2, ArrowLeftRight } from 'lucide-react';
 import { PLATFORMS } from '@renderer/config/platforms';
 import { OUTGOING_LANGUAGES, INCOMING_LANGUAGES } from '@renderer/config/languages';
 import { useUiStore } from '@renderer/store/useUiStore';
@@ -17,7 +17,6 @@ import LanguageDropdown from '@renderer/components/ui/LanguageDropdown';
 export default function AccountCard({
   account,
   platform,
-  isPro,
   active,
   status = 'idle',
   unread = 0,
@@ -29,20 +28,20 @@ export default function AccountCard({
   onIncomingChange,
 }) {
   const translatorDefaults = useUiStore((state) => state.translatorDefaults);
-  const openModal = useUiStore((state) => state.openModal);
   const [note, setNote] = useState(account.note || '');
   const [noteFocused, setNoteFocused] = useState(false);
   const noteRef = useRef(null);
 
   const p = PLATFORMS[platform];
   const settings = account.translatorSettings || {
-    enabled: platform === 'whatsapp',
+    enabled: platform === 'telegram' || platform === 'whatsapp',
+    autoTranslate: true,
     outgoingLanguage: translatorDefaults.outgoingLanguage,
     incomingLanguage: translatorDefaults.incomingLanguage,
   };
   const showsTranslator = Boolean(p && p.translatable);
   const isWhatsApp = platform === 'whatsapp';
-  const translatorEnabled = isWhatsApp ? true : Boolean(settings.enabled && isPro);
+  const translatorEnabled = isWhatsApp ? true : Boolean(settings.enabled);
   const statusTone = status === 'ready' ? 'success' : status === 'loading' ? 'warning' : status === 'error' ? 'danger' : 'muted';
 
   useEffect(() => {
@@ -66,11 +65,6 @@ export default function AccountCard({
   };
 
   const select = () => onSelect?.(account.accountId);
-
-  const openPro = (event) => {
-    event.stopPropagation();
-    openModal('proRequired');
-  };
 
   return (
     <div
@@ -127,60 +121,41 @@ export default function AccountCard({
 
       {showsTranslator ? (
         <div className="mx-2.5 mb-2 min-w-0 rounded-md border border-line bg-panel/80 px-1.5 py-1.5" onClick={(event) => event.stopPropagation()}>
-          {!isPro ? (
-            <div className="flex min-w-0 items-center justify-between gap-2">
-              <span className="flex min-w-0 items-center gap-1.5 text-[10px] font-medium text-ink-muted">
-                <Languages className="h-3 w-3 flex-shrink-0" aria-hidden="true" />
-                Translator{isWhatsApp ? ' · always on' : ''}
+          <div className="flex min-w-0 items-center gap-1">
+            {isWhatsApp ? (
+              <span className="inline-flex h-5 flex-shrink-0 items-center gap-1 rounded-full border border-success/25 bg-success/10 px-1.5 text-[9px] font-bold text-success-strong">
+                <span className="h-1 w-1 rounded-full bg-success" aria-hidden="true" />
+                ON
               </span>
+            ) : (
               <button
                 type="button"
-                onClick={openPro}
-                className="mx-focus-ring inline-flex h-5 items-center gap-1 rounded-full border border-pro/30 bg-pro/10 px-1.5 text-[9px] font-bold tracking-wide text-pro-strong transition-colors duration-150 ease-standard hover:bg-pro/20"
-                aria-label="Upgrade to Pro to use the translator"
-                title="Translator is a Pro feature"
+                onClick={() => onTranslatorChange?.(!settings.enabled)}
+                aria-pressed={translatorEnabled}
+                aria-label={translatorEnabled ? 'Turn translator off' : 'Turn translator on'}
+                className={cn(
+                  'mx-focus-ring inline-flex h-5 flex-shrink-0 items-center gap-1 rounded-full border px-1.5 text-[9px] font-bold transition-colors duration-150 ease-standard',
+                  translatorEnabled ? 'border-success/25 bg-success/10 text-success-strong' : 'border-line bg-subtle text-ink-muted hover:text-ink'
+                )}
               >
-                <Lock className="h-2.5 w-2.5" aria-hidden="true" />
-                PRO
+                <span className={cn('h-1 w-1 rounded-full', translatorEnabled ? 'bg-success' : 'bg-ink-muted')} aria-hidden="true" />
+                {translatorEnabled ? 'ON' : 'OFF'}
               </button>
-            </div>
-          ) : (
-            <div className="flex min-w-0 items-center gap-1">
-              {isWhatsApp ? (
-                <span className="inline-flex h-5 flex-shrink-0 items-center gap-1 rounded-full border border-success/25 bg-success/10 px-1.5 text-[9px] font-bold text-success-strong">
-                  <span className="h-1 w-1 rounded-full bg-success" aria-hidden="true" />
-                  ON
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => onTranslatorChange?.(!settings.enabled)}
-                  aria-pressed={translatorEnabled}
-                  aria-label={translatorEnabled ? 'Turn translator off' : 'Turn translator on'}
-                  className={cn(
-                    'mx-focus-ring inline-flex h-5 flex-shrink-0 items-center gap-1 rounded-full border px-1.5 text-[9px] font-bold transition-colors duration-150 ease-standard',
-                    translatorEnabled ? 'border-success/25 bg-success/10 text-success-strong' : 'border-line bg-subtle text-ink-muted hover:text-ink'
-                  )}
-                >
-                  <span className={cn('h-1 w-1 rounded-full', translatorEnabled ? 'bg-success' : 'bg-ink-muted')} aria-hidden="true" />
-                  {translatorEnabled ? 'ON' : 'OFF'}
-                </button>
-              )}
-              <LanguageDropdown
-                value={settings.outgoingLanguage}
-                onChange={(value) => onOutgoingChange?.(value)}
-                languages={OUTGOING_LANGUAGES}
-                label="outgoing"
-              />
-              <ArrowLeftRight className="h-3 w-3 shrink-0 text-ink-muted" aria-hidden="true" />
-              <LanguageDropdown
-                value={settings.incomingLanguage}
-                onChange={(value) => onIncomingChange?.(value)}
-                languages={INCOMING_LANGUAGES}
-                label="incoming"
-              />
-            </div>
-          )}
+            )}
+            <LanguageDropdown
+              value={settings.outgoingLanguage}
+              onChange={(value) => onOutgoingChange?.(value)}
+              languages={OUTGOING_LANGUAGES}
+              label="outgoing"
+            />
+            <ArrowLeftRight className="h-3 w-3 shrink-0 text-ink-muted" aria-hidden="true" />
+            <LanguageDropdown
+              value={settings.incomingLanguage}
+              onChange={(value) => onIncomingChange?.(value)}
+              languages={INCOMING_LANGUAGES}
+              label="incoming"
+            />
+          </div>
         </div>
       ) : null}
 

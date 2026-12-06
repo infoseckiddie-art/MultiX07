@@ -9,10 +9,20 @@ import { ok, created } from '../utils/response.js';
 import { sha256, randomToken } from '../utils/ids.js';
 import { desktopTtlMs, signDesktopToken } from '../utils/tokens.js';
 import { audit } from '../utils/audit.js';
+import { effectivePlatform, inferPlatform } from '../utils/platform.js';
 
 function fallbackTitle(slug) {
   if (!slug) return 'Basic';
   return slug.charAt(0).toUpperCase() + slug.slice(1);
+}
+
+function platformCounts(accounts) {
+  const counts = {};
+  for (const account of accounts) {
+    const platform = effectivePlatform(account);
+    counts[platform] = (counts[platform] || 0) + 1;
+  }
+  return counts;
 }
 
 function userPayload(user, plan) {
@@ -116,27 +126,34 @@ export async function logout(req, res) {
 }
 
 export async function listAccounts(req, res) {
-  const [accounts, plan, count] = await Promise.all([
+  const [accounts, plan] = await Promise.all([
     ConnectedAccount.find({ user: req.user._id }).sort({ createdAt: -1 }).lean(),
     Plan.findOne({ slug: req.user.planSlug }),
-    ConnectedAccount.countDocuments({ user: req.user._id }),
   ]);
 
   return ok(res, accounts, {
-    used: count,
+    used: accounts.length,
     max: plan?.maxAccounts ?? 3,
     planSlug: req.user.planSlug,
+    perPlatform: true,
+    platforms: platformCounts(accounts),
   });
 }
 
 export async function createAccount(req, res) {
-  const [plan, count] = await Promise.all([
+  const [plan, existing] = await Promise.all([
     Plan.findOne({ slug: req.user.planSlug }),
-    ConnectedAccount.countDocuments({ user: req.user._id }),
+    ConnectedAccount.find({ user: req.user._id })
+      .select('platform platformUrl partitionName')
+      .lean(),
   ]);
+  const platform = inferPlatform(req.body);
+  const count = existing.filter((account) => effectivePlatform(account) === platform).length;
   const max = plan?.maxAccounts ?? 3;
   if (max !== 0 && count >= max) {
-    throw forbidden(`Your ${plan?.title || fallbackTitle(req.user.planSlug)} plan allows up to ${max} accounts.`);
+    throw forbidden(
+      `Your ${plan?.title || fallbackTitle(req.user.planSlug)} plan allows up to ${max} accounts per platform.`
+    );
   }
 
   const duplicate = await ConnectedAccount.exists({
@@ -145,7 +162,11 @@ export async function createAccount(req, res) {
   });
   if (duplicate) throw conflict('An account with that partition name already exists');
 
-  const account = await ConnectedAccount.create({ ...req.body, user: req.user._id });
+  const account = await ConnectedAccount.create({
+    ...req.body,
+    platform,
+    user: req.user._id,
+  });
   await audit(req, {
     action: 'account.create',
     targetType: 'account',

@@ -12,7 +12,7 @@ import { useAccountsStore } from '@renderer/store/useAccountsStore';
 import Modal from '@renderer/components/ui/Modal';
 import Button from '@renderer/components/ui/Button';
 
-export default function Modals({ isPro, onProUpgrade, onLogout, welcomeContent }) {
+export default function Modals({ onProUpgrade, onLogout, welcomeContent }) {
   const { modals, setModal, modalData } = useUiStore();
   const deleteAccount = useAccountsStore((state) => state.deleteAccount);
 
@@ -46,7 +46,7 @@ export default function Modals({ isPro, onProUpgrade, onLogout, welcomeContent }
         open={modals.limit}
         onClose={close('limit')}
         title="Account limit reached"
-        description="Basic plans allow up to 3 connected accounts. Upgrade to Pro for unlimited isolated accounts."
+        description="Basic plans allow up to 3 accounts per platform. Upgrade to Pro for unlimited isolated accounts."
         icon={ShieldCheck}
         iconTone="warning"
         footer={(
@@ -57,7 +57,7 @@ export default function Modals({ isPro, onProUpgrade, onLogout, welcomeContent }
         )}
       >
         <div className="rounded-lg border border-line bg-panel/60 px-3 py-2.5 text-xs leading-5 text-ink-secondary">
-          Existing accounts keep working. You can remove one from its platform panel to free a slot, or upgrade for unlimited accounts.
+          Existing accounts keep working. You can remove one from that platform's panel to free a slot, or upgrade for unlimited accounts.
         </div>
       </Modal>
 
@@ -65,7 +65,7 @@ export default function Modals({ isPro, onProUpgrade, onLogout, welcomeContent }
         open={modals.expired}
         onClose={close('expired')}
         title="Pro plan expired"
-        description="Your Pro subscription has expired. Renew your invitation code to restore unlimited accounts and the live translator."
+        description="Your Pro subscription has expired. Renew your invitation code to restore unlimited accounts."
         icon={Crown}
         iconTone="danger"
         footer={(
@@ -79,19 +79,19 @@ export default function Modals({ isPro, onProUpgrade, onLogout, welcomeContent }
       <Modal
         open={modals.proRequired}
         onClose={close('proRequired')}
-        title="Translator is a Pro feature"
-        description={isPro ? 'Translator is available on your account.' : 'Upgrade your plan to enable per-account live translation for Telegram and WhatsApp.'}
+        title="Could not add account"
+        description="Your plan's per-platform account limit may be reached, or the account could not be created. Free/Basic allows up to 3 accounts per platform; Pro is unlimited."
         icon={Crown}
         iconTone="pro"
         footer={(
           <>
             <Button variant="secondary" size="sm" onClick={close('proRequired')}>Not now</Button>
-            <Button variant="pro" size="sm" icon={Crown} onClick={goPro('proRequired')}>Go Pro</Button>
+            <Button variant="pro" size="sm" icon={Crown} onClick={goPro('proRequired')}>View plans</Button>
           </>
         )}
       >
         <div className="rounded-lg border border-pro/25 bg-pro/10 px-3 py-2.5 text-xs leading-5 text-pro-strong">
-          WhatsApp translation keeps its always-on parity; language controls and Telegram translation unlock with Pro.
+          Live translation is available on every plan. Upgrade only if you need unlimited accounts per platform.
         </div>
       </Modal>
 

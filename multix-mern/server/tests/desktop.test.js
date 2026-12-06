@@ -211,6 +211,58 @@ describe('desktop connected accounts', () => {
     expect(list.body.meta).toMatchObject({ used: 3, max: 3, planSlug: 'basic' });
   });
 
+  it('allows 3 accounts per platform and blocks a 4th on the same platform', async () => {
+    const { token } = await activatedUser('PLATFORMCODE1');
+    const platforms = [
+      ['telegram', 'https://web.telegram.org'],
+      ['whatsapp', 'https://web.whatsapp.com'],
+      ['gmail', 'https://mail.google.com'],
+      ['facebook', 'https://www.facebook.com'],
+      ['messenger', 'https://www.messenger.com'],
+      ['instagram', 'https://www.instagram.com'],
+      ['tiktok', 'https://www.tiktok.com'],
+      ['discord', 'https://discord.com/app'],
+    ];
+
+    let sequence = 0;
+    for (const [platform, platformUrl] of platforms) {
+      for (let index = 0; index < 3; index += 1) {
+        sequence += 1;
+        const res = await request(app)
+          .post('/api/v1/desktop/accounts')
+          .set(auth(token))
+          .send({
+            platform,
+            accountName: `${platform} ${index + 1}`,
+            partitionName: `persist:per_platform_${sequence}`,
+            platformUrl,
+          });
+        expect(res.status).toBe(201);
+      }
+    }
+
+    const blocked = await request(app)
+      .post('/api/v1/desktop/accounts')
+      .set(auth(token))
+      .send({
+        platform: 'Telegram',
+        accountName: 'Telegram 4',
+        partitionName: 'persist:per_platform_blocked',
+        platformUrl: 'https://web.telegram.org',
+      });
+    expect(blocked.status).toBe(403);
+    expect(blocked.body.error.message).toMatch(/per platform/i);
+
+    const list = await request(app)
+      .get('/api/v1/desktop/accounts')
+      .set(auth(token));
+    expect(list.status).toBe(200);
+    expect(list.body.data).toHaveLength(24);
+    expect(list.body.meta.platforms.telegram).toBe(3);
+    expect(list.body.meta.platforms.whatsapp).toBe(3);
+    expect(list.body.meta.platforms.discord).toBe(3);
+  });
+
   it('prevents cross-user IDOR reads and deletes', async () => {
     const first = await activatedUser('OWNERCODE001');
     const second = await activatedUser('ATTACKER001');

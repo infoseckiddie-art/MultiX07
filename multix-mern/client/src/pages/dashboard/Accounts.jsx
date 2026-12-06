@@ -120,12 +120,16 @@ export function Accounts() {
       <Card className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="text-sm font-medium text-ink">
-            {meta ? `${meta.used} of ${meta.max === 0 ? 'unlimited' : meta.max} accounts used` : 'Loading usage…'}
+            {meta
+              ? meta.max === 0
+                ? `${meta.used} accounts · unlimited per platform`
+                : `${meta.used} accounts · up to ${meta.max} per platform`
+              : 'Loading usage…'}
           </p>
           <p className="text-xs text-muted">Plan: {meta?.planSlug || 'basic'}</p>
         </div>
-        <Badge tone={meta && meta.max !== 0 && meta.used >= meta.max ? 'warning' : 'accent'}>
-          {meta && meta.max === 0 ? 'Unlimited' : meta ? `${Math.max(0, meta.max - meta.used)} remaining` : '—'}
+        <Badge tone="accent">
+          {meta && meta.max === 0 ? 'Unlimited' : meta ? `${meta.max} per platform` : '—'}
         </Badge>
       </Card>
 

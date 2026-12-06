@@ -45,6 +45,7 @@ export const createDesktopAccountBodySchema = z.preprocess(
   normalizeAccountKeys,
   z
     .object({
+      platform: z.string().trim().max(40).optional().default(''),
       accountName: z.string().trim().min(1, 'Account name is required').max(120),
       partitionName: z.string().trim().min(1, 'Partition name is required').max(120),
       platformUrl: urlField,

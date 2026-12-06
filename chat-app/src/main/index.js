@@ -24,6 +24,20 @@ let apiClient = null;
 const webviewPreloadPath = path.join(__dirname, '..', 'preload', 'webview.js');
 const webviewPreloadUrl = pathToFileURL(webviewPreloadPath).href;
 
+// The live translator preload is only injected into Telegram Web and
+// WhatsApp Web. All other platforms are plain webviews.
+function isLiveTranslationUrl(value) {
+  try {
+    const host = new URL(String(value || '')).hostname.toLowerCase();
+    return host === 'web.telegram.org'
+      || host.endsWith('.telegram.org')
+      || host === 'web.whatsapp.com'
+      || host.endsWith('.whatsapp.com');
+  } catch {
+    return false;
+  }
+}
+
 // Network/compositor performance: avoid UDP QUIC stalls over VPN/TUN
 // interfaces and keep hidden webviews from being throttled or backgrounded.
 app.commandLine.appendSwitch('disable-quic');
@@ -108,7 +122,13 @@ function createWindow() {
 
   // Isolated webview preload + strict preferences.
   mainWindow.webContents.on('will-attach-webview', (event, webPreferences, params) => {
-    webPreferences.preload = webviewPreloadPath;
+    const src = params && typeof params.src === 'string' ? params.src : '';
+    const requestedPreload = params && typeof params.preload === 'string' ? params.preload : '';
+    if (isLiveTranslationUrl(src) || (!src && requestedPreload)) {
+      webPreferences.preload = webviewPreloadPath;
+    } else {
+      delete webPreferences.preload;
+    }
     webPreferences.contextIsolation = true;
     webPreferences.nodeIntegration = false;
     webPreferences.sandbox = false;

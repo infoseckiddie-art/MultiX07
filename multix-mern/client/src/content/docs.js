@@ -41,7 +41,7 @@ Invitation codes are single-use. Each redemption applies the plan selected by th
 - **Isolated partitions** — complete separation of cookies, cache and local storage for every profile.
 - **Multi-platform support** — Telegram, WhatsApp, Gmail, Facebook, Instagram, TikTok and Discord.
 - **Fast switching** — lightweight resource management keeps many workspaces responsive.
-- **Plan-aware limits** — Basic includes up to 3 connected accounts; Pro is unlimited.
+- **Plan-aware limits** — Basic includes up to 3 connected accounts per platform; Pro is unlimited.
 - **Session security** — review and revoke active web sessions from your profile.`,
   },
   {

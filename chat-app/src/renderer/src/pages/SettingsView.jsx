@@ -48,7 +48,7 @@ const DEFAULT_ENGINE_SETTINGS = {
   apiKeyMasked: '',
 };
 
-export default function SettingsView({ isPro }) {
+export default function SettingsView() {
   const { theme, setTheme, translatorDefaults, setTranslatorDefaults, openModal } = useUiStore();
   const user = useAuthStore((state) => state.user);
   const deviceId = useAuthStore((state) => state.deviceId);
@@ -224,7 +224,7 @@ export default function SettingsView({ isPro }) {
           title="Live Translator Defaults"
           description="Global engine, tone, and defaults for new Telegram and WhatsApp accounts."
           icon={Languages}
-          actions={<Badge variant={isPro ? 'pro' : 'neutral'}>{isPro ? 'Pro active' : 'Pro required'}</Badge>}
+          actions={<Badge variant="success">Available</Badge>}
         >
           <div className="space-y-5">
             <div>
@@ -427,7 +427,7 @@ export default function SettingsView({ isPro }) {
                 </div>
               </div>
               <p className="mt-3 text-[11px] leading-5 text-ink-muted">
-                Per-account controls in the account panel always override these defaults. Translator injection stays active for WhatsApp accounts.
+                Per-account controls in the account panel always override these defaults. Live translation is available for Telegram and WhatsApp accounts only.
               </p>
             </div>
           </div>

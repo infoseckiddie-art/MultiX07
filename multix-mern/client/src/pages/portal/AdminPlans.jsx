@@ -182,7 +182,7 @@ export function AdminPlans() {
                 ))}
               </ul>
               <div className="mt-4 flex items-center justify-between text-xs text-muted">
-                <span>Max accounts: {plan.maxAccounts === 0 ? 'Unlimited' : plan.maxAccounts}</span>
+                <span>Max accounts per platform: {plan.maxAccounts === 0 ? 'Unlimited' : plan.maxAccounts}</span>
                 <div className="flex gap-2">
                   <Button variant="outline" size="sm" onClick={() => openEdit(plan)}>
                     <Pencil className="h-3.5 w-3.5" /> Edit
@@ -218,7 +218,7 @@ export function AdminPlans() {
           <Input label="Amount" type="number" min="0" error={fieldErrors.amount} value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} />
           <Input label="Currency" error={fieldErrors.currency} value={form.currency} onChange={(e) => setForm({ ...form, currency: e.target.value })} />
           <Input label="Period" error={fieldErrors.period} value={form.period} onChange={(e) => setForm({ ...form, period: e.target.value })} />
-          <Input label="Max accounts (0 = unlimited)" type="number" min="0" error={fieldErrors.maxAccounts} value={form.maxAccounts} onChange={(e) => setForm({ ...form, maxAccounts: e.target.value })} />
+          <Input label="Max accounts per platform (0 = unlimited)" type="number" min="0" error={fieldErrors.maxAccounts} value={form.maxAccounts} onChange={(e) => setForm({ ...form, maxAccounts: e.target.value })} />
           <Input label="Badge text" error={fieldErrors.badgeText} value={form.badgeText} onChange={(e) => setForm({ ...form, badgeText: e.target.value })} />
           <Input label="Button text" error={fieldErrors.buttonText} value={form.buttonText} onChange={(e) => setForm({ ...form, buttonText: e.target.value })} />
           <Select label="Button variant" error={fieldErrors.buttonVariant} value={form.buttonVariant} onChange={(e) => setForm({ ...form, buttonVariant: e.target.value })}>

@@ -5,9 +5,12 @@
      cloud    - MultiX backend proxy (desktop JWT), auto-falls back
                 to direct Google Translate when the server is
                 unreachable or rejects the request.
-     standard - Direct Google Translate from the main process.
+     standard - Direct provider fallback from the main process.
      byok     - Optional personal OpenAI-compatible endpoint with a
                 safeStorage-encrypted API key.
+
+   The free failover chain is google-gtx -> lingva -> mymemory. Optional
+   gemini/azure slots stay dormant unless their API keys are present.
 
    Includes a shared in-memory LRU cache (Map, max 800 entries)
    keyed by `${mode}:${tone}:${targetLang}:${normalizedText}`.
@@ -17,8 +20,12 @@
 const { app, net } = require('electron');
 
 const GOOGLE_BASE = 'https://translate.googleapis.com/translate_a/single';
-const GOOGLE_CLIENTS5_BASE = 'https://clients5.google.com/translate_a/t';
 const MYMEMORY_BASE = 'https://api.mymemory.translated.net/get';
+const LINGVA_BASE = String(process.env.MULTIX_LINGVA_URL || 'https://lingva.ml/api/v1').replace(/\/+$/, '');
+const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+const AZURE_TRANSLATOR_ENDPOINT = String(
+  process.env.AZURE_TRANSLATOR_ENDPOINT || 'https://api.cognitive.microsofttranslator.com'
+).replace(/\/+$/, '');
 const TIMEOUT_MS = 8000;
 const CLOUD_TIMEOUT_MS = 12000;
 const CACHE_MAX = 800;
@@ -332,16 +339,74 @@ async function googleTranslate(text, to) {
   return extractGoogle(data);
 }
 
-async function googleClients5Translate(text, to) {
-  const url =
-    GOOGLE_CLIENTS5_BASE +
-    '?client=dict-chrome-ex' +
-    '&sl=auto' +
-    '&tl=' + encodeURIComponent(providerLangCode(to)) +
-    '&q=' + encodeURIComponent(text);
-  const data = await fetchJson(url, 'google-clients5');
-  if (!data) return '';
-  return extractGoogle(data);
+function lingvaLangCode(value) {
+  const code = providerLangCode(value);
+  return code === 'zh-CN' ? 'zh' : code;
+}
+
+async function lingvaTranslate(text, from, to) {
+  const source = from && from !== 'auto' ? lingvaLangCode(from) : 'auto';
+  const url = `${LINGVA_BASE}/${encodeURIComponent(source)}/${encodeURIComponent(lingvaLangCode(to))}/${encodeURIComponent(text)}`;
+  const data = await fetchJson(url, 'lingva');
+  if (!data || typeof data.translation !== 'string') return '';
+  return data.translation.trim();
+}
+
+function geminiApiKey() {
+  return String(process.env.GEMINI_API_KEY || process.env.GOOGLE_GEMINI_API_KEY || '').trim();
+}
+
+async function geminiTranslate(text, to) {
+  const apiKey = geminiApiKey();
+  if (!apiKey) return '';
+  const model = String(process.env.GEMINI_MODEL || 'gemini-2.0-flash').trim() || 'gemini-2.0-flash';
+  const targetName = LANGUAGE_NAMES[to] || to;
+  const url = `${GEMINI_BASE}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const response = await net.fetch(url, {
+    method: 'POST',
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{
+        role: 'user',
+        parts: [{ text: `Translate the following chat message into natural ${targetName}. Return only the translation.\n\n${text}` }],
+      }],
+      generationConfig: { temperature: 0.2 },
+    }),
+  });
+  if (!response.ok) return '';
+  const data = await response.json().catch(() => null);
+  const parts = data && data.candidates && data.candidates[0]
+    && data.candidates[0].content && data.candidates[0].content.parts;
+  if (!Array.isArray(parts)) return '';
+  return parts.map((part) => (part && typeof part.text === 'string' ? part.text : '')).join('').trim();
+}
+
+function azureApiKey() {
+  return String(process.env.AZURE_TRANSLATOR_KEY || process.env.AZURE_TRANSLATOR_SUBSCRIPTION_KEY || '').trim();
+}
+
+async function azureTranslate(text, from, to) {
+  const apiKey = azureApiKey();
+  if (!apiKey) return '';
+  const region = String(process.env.AZURE_TRANSLATOR_REGION || 'global').trim() || 'global';
+  const source = from && from !== 'auto' ? providerLangCode(from) : '';
+  const url = `${AZURE_TRANSLATOR_ENDPOINT}/translate?api-version=3.0&to=${encodeURIComponent(providerLangCode(to))}`
+    + (source ? `&from=${encodeURIComponent(source)}` : '');
+  const response = await net.fetch(url, {
+    method: 'POST',
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+    headers: {
+      'Content-Type': 'application/json',
+      'Ocp-Apim-Subscription-Key': apiKey,
+      'Ocp-Apim-Subscription-Region': region,
+    },
+    body: JSON.stringify([{ Text: text }]),
+  });
+  if (!response.ok) return '';
+  const data = await response.json().catch(() => null);
+  const translation = data && data[0] && data[0].translations && data[0].translations[0];
+  return translation && typeof translation.text === 'string' ? translation.text.trim() : '';
 }
 
 async function mymemoryTranslate(text, from, to) {
@@ -367,9 +432,14 @@ async function mymemoryTranslate(text, from, to) {
 async function runGoogleRoutes(text, sourceLang, targetLang) {
   const routes = [
     ['google-gtx', () => googleTranslate(text, targetLang)],
-    ['google-clients5', () => googleClients5Translate(text, targetLang)],
+    ['lingva', () => lingvaTranslate(text, sourceLang, targetLang)],
     ['mymemory', () => mymemoryTranslate(text, sourceLang, targetLang)],
   ];
+
+  // Optional plug-and-play providers. They are simply absent from the chain
+  // while their keys are unset, so no failing request is ever attempted.
+  if (geminiApiKey()) routes.push(['gemini', () => geminiTranslate(text, targetLang)]);
+  if (azureApiKey()) routes.push(['azure', () => azureTranslate(text, sourceLang, targetLang)]);
 
   const errors = [];
   for (const [name, run] of routes) {

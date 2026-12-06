@@ -13,7 +13,9 @@ import { useUiStore } from '@renderer/store/useUiStore';
 import { useSystemStore } from '@renderer/store/useSystemStore';
 import { PLATFORMS, PLATFORM_IDS } from '@renderer/config/platforms';
 import PlatformIcon from '@renderer/components/ui/PlatformIcon';
-import { accountLimit, daysRemaining, isExpiredUser } from '@renderer/utils/plan';
+import {
+  accountLimit, canAddAccount, daysRemaining, isExpiredUser, platformAccountCount,
+} from '@renderer/utils/plan';
 import SectionCard from '@renderer/components/ui/SectionCard';
 import Badge from '@renderer/components/ui/Badge';
 import Button from '@renderer/components/ui/Button';
@@ -31,7 +33,7 @@ const RELEASE_NOTES = [
   'Electron + React + Tailwind rebuild, cross-platform',
   'Invitation-code activation with Bearer JWT sessions',
   '8 isolated platforms with per-partition sessions',
-  'Live 14-language translator for Pro accounts',
+  'Live 14-language translator for every account',
   'Tor proxy routing for proxy platforms',
   'Dashboard promotions and platform-aware updates',
 ];
@@ -45,7 +47,7 @@ function openExternal(url) {
   }
 }
 
-export default function DashboardView({ user, accounts, onQuickAdd, canAdd, isPro }) {
+export default function DashboardView({ user, accounts, onQuickAdd, isPro }) {
   const setUpdateBanner = useUiStore((state) => state.setUpdateBanner);
   const appInfo = useSystemStore((state) => state.appInfo);
   const loadAppInfo = useSystemStore((state) => state.loadAppInfo);
@@ -60,7 +62,14 @@ export default function DashboardView({ user, accounts, onQuickAdd, canAdd, isPr
   const remaining = daysRemaining(user?.subscriptionExpiresAt);
   const expired = isExpiredUser(user);
   const planName = user?.planTitle || user?.subscriptionPlan || 'Basic';
-  const usage = max === 0 ? 100 : Math.min(100, Math.round((total / max) * 100));
+  const peakPerPlatform = PLATFORM_IDS.reduce(
+    (peak, platformId) => Math.max(peak, platformAccountCount(accounts, platformId)),
+    0
+  );
+  const anyPlatformFull = max !== 0 && PLATFORM_IDS.some(
+    (platformId) => platformAccountCount(accounts, platformId) >= max
+  );
+  const usage = max === 0 ? 100 : Math.min(100, Math.round((peakPerPlatform / max) * 100));
   const torTone = tor.connected ? 'success' : tor.checking ? 'warning' : tor.available === false ? 'danger' : 'muted';
   const torLabel = tor.connected ? 'Connected' : tor.checking ? 'Checking…' : tor.available === false ? 'Unavailable' : 'Disconnected';
 
@@ -125,7 +134,7 @@ export default function DashboardView({ user, accounts, onQuickAdd, canAdd, isPr
           <div className="flex items-center gap-2 text-[11px] font-medium text-ink-muted">
             <span className="font-mono tabular-nums">v{appInfo.version || '2.0.0'}</span>
             <span className="h-1 w-1 rounded-full bg-line-strong" aria-hidden="true" />
-            <span>{total} of {max === 0 ? '∞' : max} accounts connected</span>
+            <span>{total} connected · {max === 0 ? 'Unlimited per platform' : `${max} per platform`}</span>
           </div>
         </div>
 
@@ -153,12 +162,14 @@ export default function DashboardView({ user, accounts, onQuickAdd, canAdd, isPr
             <div className="flex items-start justify-between gap-3">
               <div>
                 <p className="text-lg font-semibold leading-7 tabular-nums text-ink">
-                  {total} <span className="text-sm font-medium text-ink-muted">/ {max === 0 ? '∞' : max}</span>
+                  {total} <span className="text-sm font-medium text-ink-muted">total</span>
                 </p>
-                <p className="mt-0.5 text-xs text-ink-muted">{max === 0 ? 'Unlimited on Pro' : `${Math.max(0, max - total)} slot${max - total === 1 ? '' : 's'} available`}</p>
+                <p className="mt-0.5 text-xs text-ink-muted">
+                  {max === 0 ? 'Unlimited on Pro' : `Up to ${max} accounts per platform`}
+                </p>
               </div>
-              <Badge variant={canAdd ? 'accent' : 'warning'} size="xs" className="shrink-0">
-                {canAdd ? 'Slot open' : 'Limit reached'}
+              <Badge variant={anyPlatformFull ? 'warning' : 'accent'} size="xs" className="shrink-0">
+                {anyPlatformFull ? 'Platform full' : 'Slots open'}
               </Badge>
             </div>
             <Progress value={usage} tone={usage >= 100 ? 'warning' : 'accent'} className="mt-3" />
@@ -197,7 +208,8 @@ export default function DashboardView({ user, accounts, onQuickAdd, canAdd, isPr
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             {PLATFORM_IDS.map((platformId) => {
               const platform = PLATFORMS[platformId];
-              const count = accounts.filter((account) => account.platform === platformId).length;
+              const count = platformAccountCount(accounts, platformId);
+              const canAddPlatform = canAddAccount(user, accounts, platformId);
               return (
                 <button
                   key={platformId}
@@ -211,9 +223,11 @@ export default function DashboardView({ user, accounts, onQuickAdd, canAdd, isPr
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[11px] font-semibold text-ink">{platform.label}</span>
-                    <span className="block text-[10px] tabular-nums text-ink-muted">{count} connected</span>
+                    <span className="block text-[10px] tabular-nums text-ink-muted">
+                      {count} / {max === 0 ? '∞' : max} connected
+                    </span>
                   </span>
-                  {canAdd ? <Plus className="h-3.5 w-3.5 flex-shrink-0 text-ink-muted group-hover:text-accent-strong" aria-hidden="true" /> : <Lock className="h-3 w-3 flex-shrink-0 text-ink-muted" aria-hidden="true" />}
+                  {canAddPlatform ? <Plus className="h-3.5 w-3.5 flex-shrink-0 text-ink-muted group-hover:text-accent-strong" aria-hidden="true" /> : <Lock className="h-3 w-3 flex-shrink-0 text-ink-muted" aria-hidden="true" />}
                 </button>
               );
             })}

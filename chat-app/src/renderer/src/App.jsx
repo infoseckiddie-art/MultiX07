@@ -106,7 +106,6 @@ export default function App() {
 
   const isPro = isProUser(user);
   const expired = isExpiredUser(user);
-  const totalAccounts = accounts.length;
   const limit = accountLimit(user);
 
   const addAccount = (platform) => {
@@ -114,7 +113,7 @@ export default function App() {
       setModal('expired', true);
       return;
     }
-    if (!canAddAccount(user, totalAccounts)) {
+    if (!canAddAccount(user, accounts, platform)) {
       setModal('limit', true);
       return;
     }
@@ -150,7 +149,7 @@ export default function App() {
           let account = res.data.account;
           if (PLATFORMS[platform]?.translatable) {
             const settings = {
-              enabled: platform === 'whatsapp',
+              enabled: platform === 'telegram' || platform === 'whatsapp',
               outgoingLanguage: translatorDefaults.outgoingLanguage,
               incomingLanguage: translatorDefaults.incomingLanguage,
             };
@@ -196,12 +195,11 @@ export default function App() {
               activeAccountId={activeAccountId}
               onSelectAccount={setActiveAccountId}
               onQuickAdd={addAccount}
-              canAdd={canAddAccount(user, totalAccounts)}
               isPro={isPro}
             />
           )}
           {view === 'profile' && <ProfileView user={user} />}
-          {view === 'settings' && <SettingsView isPro={isPro} />}
+          {view === 'settings' && <SettingsView />}
           {PLATFORM_IDS.includes(view) && (
             <div className="flex h-full min-w-0">
               <SubPanel
@@ -210,7 +208,7 @@ export default function App() {
                 activeAccountId={viewActiveAccountId}
                 onAdd={() => addAccount(view)}
                 onSelectAccount={setActiveAccountId}
-                canAdd={canAddAccount(user, totalAccounts)}
+                canAdd={canAddAccount(user, accounts, view)}
                 isPro={isPro}
                 limit={limit}
                 collapsed={subPanelCollapsed}
@@ -219,7 +217,6 @@ export default function App() {
                 activeAccountId={viewActiveAccountId}
                 accounts={viewAccounts}
                 onAccountChange={setActiveAccountId}
-                isPro={isPro}
               />
               <ToolDrawer isOpen={drawerOpen} onClose={() => setDrawerOpen(false)} />
             </div>
@@ -228,13 +225,12 @@ export default function App() {
         <UpdateBanner {...updateBanner} onDismiss={dismissUpdateBanner} />
       </div>
       <Modals
-        isPro={isPro}
         onProUpgrade={() => setView('settings')}
         onLogout={handleLogout}
         welcomeContent={
           <div className="space-y-2">
             <p>Welcome to <strong className="text-ink">MultiX v2.0.0</strong>. Activate with your invitation code to begin.</p>
-            <p>Each account runs in its own isolated session partition. Privacy routing is manual: connect Tor, an access key, or a custom proxy only when you choose. Translator is a Pro feature.</p>
+            <p>Each account runs in its own isolated session partition. Privacy routing is manual: connect Tor, an access key, or a custom proxy only when you choose. Live translation is available on every plan.</p>
           </div>
         }
       />

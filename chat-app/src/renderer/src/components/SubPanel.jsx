@@ -38,7 +38,8 @@ export default function SubPanel({
   const limitLabel = limit === 0 ? `${count} / ∞` : `${count} / ${limit}`;
 
   const fallbackTranslator = (account) => account.translatorSettings || {
-    enabled: platform === 'whatsapp',
+    enabled: platform === 'telegram' || platform === 'whatsapp',
+    autoTranslate: true,
     outgoingLanguage: translatorDefaults.outgoingLanguage,
     incomingLanguage: translatorDefaults.incomingLanguage,
   };
@@ -101,7 +102,7 @@ export default function SubPanel({
             </Button>
             <span
               className="flex h-8 w-8 items-center justify-center rounded-lg border border-line bg-surface text-ink-muted"
-              title={canAdd ? 'Add a new isolated account' : 'Account limit reached — upgrade to Pro'}
+              title={canAdd ? 'Add a new isolated account' : 'Platform account limit reached — upgrade to Pro'}
             >
               <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
             </span>
@@ -127,7 +128,6 @@ export default function SubPanel({
                   key={account.accountId}
                   account={account}
                   platform={platform}
-                  isPro={isPro}
                   active={activeAccountId === account.accountId}
                   status={statusByAccount[account.accountId] || 'idle'}
                   unread={unreadByAccount[account.accountId] || 0}

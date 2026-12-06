@@ -35,6 +35,7 @@ const AccountSchema = z
   .object({
     _id: z.string().optional(),
     id: z.string().optional(),
+    platform: z.string().optional().default(''),
     accountName: z.string(),
     partitionName: z.string(),
     platformUrl: z.string().optional().default(''),

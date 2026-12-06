@@ -1,9 +1,42 @@
 /* =============================================================
    renderer/utils/plan.js
    Plan enforcement helpers sourced from the backend user profile.
+
+   Free/Basic plans cap each platform independently (3 accounts per
+   platform); Pro plans are unlimited (maxAccounts === 0).
 ============================================================= */
 
 export const FREE_ACCOUNT_LIMIT = 3;
+
+const PLATFORM_ALIASES = {
+  telegram: 'telegram',
+  telegramweb: 'telegram',
+  tg: 'telegram',
+  whatsapp: 'whatsapp',
+  whatsappweb: 'whatsapp',
+  wa: 'whatsapp',
+  gmail: 'gmail',
+  googlemail: 'gmail',
+  mail: 'gmail',
+  facebook: 'facebook',
+  fb: 'facebook',
+  messenger: 'messenger',
+  msgr: 'messenger',
+  facebookmessenger: 'messenger',
+  instagram: 'instagram',
+  insta: 'instagram',
+  ig: 'instagram',
+  tiktok: 'tiktok',
+  discord: 'discord',
+  dc: 'discord',
+};
+
+export function normalizePlatform(value) {
+  const raw = String(value || '').trim().toLowerCase();
+  if (!raw) return '';
+  const compact = raw.replace(/[\s_.-]+/g, '');
+  return PLATFORM_ALIASES[raw] || PLATFORM_ALIASES[compact] || raw;
+}
 
 export function isProUser(user) {
   return Boolean(user && (user.planSlug === 'pro' || user.subscriptionPlan === 'Pro'));
@@ -20,9 +53,15 @@ export function accountLimit(user) {
   return Number.isFinite(max) ? max : FREE_ACCOUNT_LIMIT;
 }
 
-export function canAddAccount(user, currentCount) {
+export function platformAccountCount(accounts, platform) {
+  const target = normalizePlatform(platform);
+  return (accounts || []).filter((account) => normalizePlatform(account.platform) === target).length;
+}
+
+export function canAddAccount(user, accounts, platform) {
   const max = accountLimit(user);
-  return max === 0 || currentCount < max;
+  if (max === 0) return true;
+  return platformAccountCount(accounts, platform) < max;
 }
 
 export function daysRemaining(expiresAt) {
