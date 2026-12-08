@@ -17,12 +17,35 @@ export function ensureReleaseStorageDir() {
   return dir;
 }
 
-export const RELEASE_PLATFORMS = ['windows', 'linux', 'macos'];
+export const RELEASE_PLATFORMS = ['windows', 'macos', 'linux'];
+
+export const PLATFORM_DEFAULT_OS = {
+  windows: 'Windows 10 / 11',
+  macos: 'macOS 12+',
+  linux: 'Ubuntu / Debian / Linux',
+};
+
+const LEGACY_WINDOWS_OS = PLATFORM_DEFAULT_OS.windows;
+
+export function defaultOsForPlatform(value) {
+  const platform = String(value || '').trim().toLowerCase();
+  return PLATFORM_DEFAULT_OS[platform] || PLATFORM_DEFAULT_OS.windows;
+}
+
+export function normalizeReleaseOs(platformValue, os) {
+  const platform = normalizePlatform(platformValue);
+  const trimmed = String(os || '').trim();
+  if (!trimmed) return defaultOsForPlatform(platform);
+  if (platform !== 'windows' && trimmed === LEGACY_WINDOWS_OS) {
+    return defaultOsForPlatform(platform);
+  }
+  return trimmed;
+}
 
 export const PLATFORM_INSTALLERS = {
   windows: ['msi', 'exe'],
-  linux: ['deb', 'appimage'],
-  macos: ['dmg', 'zip'],
+  macos: ['dmg', 'pkg', 'zip'],
+  linux: ['appimage', 'deb', 'rpm', 'targz'],
 };
 
 export const INSTALLER_EXTENSIONS = {
@@ -32,11 +55,12 @@ export const INSTALLER_EXTENSIONS = {
   appimage: 'AppImage',
   dmg: 'dmg',
   zip: 'zip',
+  pkg: 'pkg',
+  rpm: 'rpm',
+  targz: 'tar.gz',
 };
 
-const ALLOWED_EXTENSIONS = new Set(
-  Object.values(INSTALLER_EXTENSIONS).map((extension) => `.${extension}`.toLowerCase())
-);
+const INSTALLER_TYPES = new Set(Object.keys(INSTALLER_EXTENSIONS));
 
 export function normalizePlatform(value) {
   const platform = String(value || '').trim().toLowerCase();
@@ -45,11 +69,27 @@ export function normalizePlatform(value) {
 
 export function normalizeInstallerType(value) {
   const installerType = String(value || '').trim().toLowerCase();
-  return installerType === 'app-image' ? 'appimage' : installerType;
+  if (installerType === 'app-image' || installerType === 'app_image') return 'appimage';
+  if (installerType === 'tar.gz' || installerType === 'tar-gz' || installerType === 'tgz') {
+    return 'targz';
+  }
+  return installerType;
 }
 
 export function installerTypeFromFileName(fileName) {
-  return normalizeInstallerType(path.extname(String(fileName || '')).slice(1));
+  const lower = String(fileName || '').trim().toLowerCase();
+  if (lower.endsWith('.tar.gz')) return 'targz';
+  return normalizeInstallerType(path.extname(lower).slice(1));
+}
+
+export function installerTypeForFileName(fileName) {
+  const type = normalizeInstallerType(installerTypeFromFileName(fileName));
+  return INSTALLER_TYPES.has(type) ? type : '';
+}
+
+export function installerFileExtensionForName(fileName) {
+  const type = installerTypeForFileName(fileName);
+  return type ? installerFileExtension(type) : '';
 }
 
 export function isInstallerAllowed(platform, installerType) {
@@ -70,8 +110,7 @@ const storage = multer.diskStorage({
     }
   },
   filename(_req, file, cb) {
-    const ext = path.extname(file.originalname).toLowerCase();
-    const safeExt = ALLOWED_EXTENSIONS.has(ext) ? ext : '';
+    const safeExt = installerFileExtensionForName(file.originalname);
     const name = `multix-release-pending-${crypto.randomUUID()}${safeExt}`;
     cb(null, name);
   },
@@ -81,11 +120,10 @@ export const releaseUpload = multer({
   storage,
   limits: { fileSize: env.RELEASE_MAX_FILE_MB * 1024 * 1024 },
   fileFilter(_req, file, cb) {
-    const ext = path.extname(file.originalname).toLowerCase();
-    if (!ALLOWED_EXTENSIONS.has(ext)) {
+    if (!installerTypeForFileName(file.originalname)) {
       return cb(
         new Error(
-          'Unsupported installer file type. Allowed: .msi, .exe, .deb, .AppImage, .dmg, .zip'
+          'Unsupported installer file type. Allowed: .msi, .exe, .dmg, .pkg, .zip, .AppImage, .deb, .rpm, .tar.gz'
         )
       );
     }
@@ -128,6 +166,15 @@ export async function verifyInstallerMagicBytes(filePath, installerType) {
         head.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x05, 0x06])) ||
         head.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x07, 0x08]))
       );
+    }
+    if (type === 'pkg') {
+      return head.subarray(0, 4).equals(Buffer.from('xar!'));
+    }
+    if (type === 'rpm') {
+      return head.subarray(0, 4).equals(Buffer.from([0xed, 0xab, 0xee, 0xdb]));
+    }
+    if (type === 'targz') {
+      return head.subarray(0, 2).equals(Buffer.from([0x1f, 0x8b]));
     }
     if (type === 'dmg') {
       if (head.subarray(0, 4).equals(Buffer.from('koly'))) return true;
@@ -200,4 +247,35 @@ export function fileExists(storageKey) {
   } catch {
     return false;
   }
+}
+
+export function normalizeReleaseNotes(value) {
+  const clean = (entry) => String(entry ?? '').trim();
+  if (Array.isArray(value)) {
+    return value.map(clean).filter(Boolean);
+  }
+  const text = String(value ?? '').trim();
+  if (!text) return [];
+  if (text.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(text);
+      if (Array.isArray(parsed)) return parsed.map(clean).filter(Boolean);
+    } catch {
+      // Not JSON, treat as newline separated text.
+    }
+  }
+  return text
+    .split(/\r?\n/)
+    .map(clean)
+    .filter(Boolean);
+}
+
+export function formatFileSize(bytes) {
+  const size = Number(bytes) || 0;
+  if (size <= 0) return '0 MB';
+  const mb = size / (1024 * 1024);
+  if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
+  if (mb >= 10) return `${mb.toFixed(1)} MB`;
+  if (mb >= 1) return `${mb.toFixed(2)} MB`;
+  return `${(size / 1024).toFixed(1)} KB`;
 }

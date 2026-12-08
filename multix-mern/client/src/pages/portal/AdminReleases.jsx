@@ -12,24 +12,24 @@ import { cn } from '../../utils/cn.js';
 const PLATFORM_META = {
   windows: {
     label: 'Windows',
-    selectorLabel: 'Windows (.msi)',
+    selectorLabel: 'Windows',
     defaultInstaller: 'msi',
     accept: '.msi,.exe',
     hint: '.msi / .exe',
   },
-  linux: {
-    label: 'Linux',
-    selectorLabel: 'Linux (.deb)',
-    defaultInstaller: 'deb',
-    accept: '.deb,.AppImage',
-    hint: '.deb / .AppImage',
-  },
   macos: {
     label: 'macOS',
-    selectorLabel: 'macOS (.dmg)',
+    selectorLabel: 'macOS',
     defaultInstaller: 'dmg',
-    accept: '.dmg,.zip',
-    hint: '.dmg / .zip',
+    accept: '.dmg,.pkg,.zip',
+    hint: '.dmg / .pkg / .zip',
+  },
+  linux: {
+    label: 'Linux',
+    selectorLabel: 'Linux',
+    defaultInstaller: 'appimage',
+    accept: '.AppImage,.deb,.rpm,.tar.gz',
+    hint: '.AppImage / .deb / .rpm / .tar.gz',
   },
 };
 
@@ -38,19 +38,61 @@ const PLATFORM_INSTALLERS = {
     ['msi', 'MSI (.msi)'],
     ['exe', 'EXE (.exe)'],
   ],
-  linux: [
-    ['deb', 'DEB (.deb)'],
-    ['appimage', 'AppImage (.AppImage)'],
-  ],
   macos: [
     ['dmg', 'DMG (.dmg)'],
+    ['pkg', 'PKG (.pkg)'],
     ['zip', 'ZIP (.zip)'],
   ],
+  linux: [
+    ['appimage', 'AppImage (.AppImage)'],
+    ['deb', 'DEB (.deb)'],
+    ['rpm', 'RPM (.rpm)'],
+    ['targz', 'Tarball (.tar.gz)'],
+  ],
 };
+
+const PLATFORM_OS = {
+  windows: 'Windows 10 / 11',
+  macos: 'macOS 12+',
+  linux: 'Ubuntu / Debian / Linux',
+};
+
+function defaultOsForPlatform(platform) {
+  return PLATFORM_OS[platform] || PLATFORM_OS.windows;
+}
+
+function resolveReleaseOs(platform, os) {
+  const value = String(os || '').trim();
+  if (!value) return defaultOsForPlatform(platform);
+  if (platform !== 'windows' && value === PLATFORM_OS.windows) {
+    return defaultOsForPlatform(platform);
+  }
+  return value;
+}
+
+const INSTALLER_BY_EXTENSION = [
+  ['tar.gz', 'targz'],
+  ['appimage', 'appimage'],
+  ['msi', 'msi'],
+  ['exe', 'exe'],
+  ['dmg', 'dmg'],
+  ['pkg', 'pkg'],
+  ['zip', 'zip'],
+  ['deb', 'deb'],
+  ['rpm', 'rpm'],
+];
+
+function detectInstallerType(fileName = '') {
+  const lower = fileName.toLowerCase();
+  const match = INSTALLER_BY_EXTENSION.find(([extension]) => lower.endsWith(`.${extension}`));
+  return match?.[1] || '';
+}
 
 const empty = {
   version: '',
   platform: 'windows',
+  architecture: 'x64',
+  os: PLATFORM_OS.windows,
   installerType: 'msi',
   sourceMode: 'local',
   externalUrl: '',
@@ -61,8 +103,9 @@ const empty = {
   title: '',
   summary: '',
   notesMarkdown: '',
+  releaseNotes: '',
   releasedAt: '',
-  status: 'draft',
+  status: 'published',
   isLatest: false,
   isMandatory: false,
   minSupportedVersion: '',
@@ -70,20 +113,26 @@ const empty = {
 };
 
 function toForm(release) {
+  const platform = release.platform || 'windows';
   return {
     ...empty,
     version: release.version || '',
-    platform: release.platform || 'windows',
+    platform,
+    architecture: release.architecture || 'x64',
+    os: resolveReleaseOs(platform, release.os),
     installerType: release.installerType || 'msi',
     sourceMode: release.storageType || 'external',
     externalUrl: release.externalUrl || '',
-    downloadFileName: release.downloadFileName || '',
+    downloadFileName: release.fileName || release.downloadFileName || '',
     fileSize: release.fileSize || '',
     sha256: release.sha256 || '',
     changelog: release.changelog || '',
     title: release.title || '',
     summary: release.summary || '',
     notesMarkdown: release.notesMarkdown || '',
+    releaseNotes: Array.isArray(release.releaseNotes)
+      ? release.releaseNotes.join('\n')
+      : release.releaseNotes || '',
     releasedAt: release.releasedAt ? new Date(release.releasedAt).toISOString().slice(0, 16) : '',
     status: release.status || 'draft',
     isLatest: Boolean(release.isLatest),
@@ -99,6 +148,7 @@ export function AdminReleases() {
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(empty);
+  const [osTouched, setOsTouched] = useState(false);
   const [file, setFile] = useState(null);
   const [confirm, setConfirm] = useState(null);
   const [error, setError] = useState('');
@@ -121,6 +171,8 @@ export function AdminReleases() {
     queryClient.invalidateQueries({ queryKey: ['admin', 'downloads'] });
     queryClient.invalidateQueries({ queryKey: ['public', 'releases'] });
     queryClient.invalidateQueries({ queryKey: ['public', 'latest-release'] });
+    queryClient.invalidateQueries({ queryKey: ['public', 'latest-releases'] });
+    queryClient.invalidateQueries({ queryKey: ['public', 'windows-release'] });
   };
 
   const save = useMutation({
@@ -129,7 +181,13 @@ export function AdminReleases() {
       if (local && file) {
         const fd = new FormData();
         Object.entries(payload).forEach(([key, value]) => {
-          if (value !== undefined && value !== null && key !== 'sourceMode') fd.append(key, value);
+          if (value === undefined || value === null || key === 'sourceMode') return;
+          if (key === 'releaseNotes') {
+            const notes = Array.isArray(value) ? value : String(value).split(/\r?\n/);
+            fd.append('releaseNotes', notes.map((note) => String(note).trim()).filter(Boolean).join('\n'));
+            return;
+          }
+          fd.append(key, value);
         });
         if (file instanceof File) fd.append('installer', file);
         fd.append('storageType', 'local');
@@ -154,6 +212,7 @@ export function AdminReleases() {
       setOpen(false);
       setEditing(null);
       setForm(empty);
+      setOsTouched(false);
       setFile(null);
       setProgress(0);
     },
@@ -177,7 +236,7 @@ export function AdminReleases() {
   });
 
   const remove = useMutation({
-    mutationFn: (id) => adminApi.deleteRelease(id),
+    mutationFn: (id) => adminApi.deleteRelease(id, { force: true }),
     onSuccess: () => {
       invalidate();
       toast.success('Release deleted');
@@ -198,6 +257,7 @@ export function AdminReleases() {
   const openCreate = () => {
     setEditing(null);
     setForm(empty);
+    setOsTouched(false);
     setFile(null);
     setError('');
     setFieldErrors({});
@@ -206,8 +266,12 @@ export function AdminReleases() {
   };
 
   const openEdit = (release) => {
+    const platform = release.platform || 'windows';
+    const storedOs = String(release.os || '').trim();
+    const resolvedOs = resolveReleaseOs(platform, storedOs);
     setEditing(release);
     setForm(toForm(release));
+    setOsTouched(Boolean(storedOs) && resolvedOs === storedOs && storedOs !== defaultOsForPlatform(platform));
     setFile(null);
     setError('');
     setFieldErrors({});
@@ -217,11 +281,16 @@ export function AdminReleases() {
 
   const changePlatform = (platform) => {
     setFile(null);
-    setForm((current) => ({
-      ...current,
-      platform,
-      installerType: PLATFORM_META[platform].defaultInstaller,
-    }));
+    setForm((current) => {
+      const keepCustomOs =
+        osTouched && current.os.trim() !== defaultOsForPlatform(current.platform);
+      return {
+        ...current,
+        platform,
+        os: keepCustomOs ? current.os : defaultOsForPlatform(platform),
+        installerType: PLATFORM_META[platform].defaultInstaller,
+      };
+    });
   };
 
   const submit = (event) => {
@@ -234,6 +303,8 @@ export function AdminReleases() {
     const payload = {
       version: form.version.trim(),
       platform: form.platform,
+      architecture: form.architecture.trim() || 'x64',
+      os: resolveReleaseOs(form.platform, form.os),
       installerType: form.installerType,
       sourceMode: form.sourceMode,
       externalUrl: form.externalUrl.trim(),
@@ -244,6 +315,10 @@ export function AdminReleases() {
       title: form.title,
       summary: form.summary,
       notesMarkdown: form.notesMarkdown,
+      releaseNotes: form.releaseNotes
+        .split(/\r?\n/)
+        .map((note) => note.trim())
+        .filter(Boolean),
       status: form.status,
       isLatest: Boolean(form.isLatest || form.setAsLatest),
       isMandatory: Boolean(form.isMandatory),
@@ -300,18 +375,34 @@ export function AdminReleases() {
                     </Badge>
                     <Badge>v{release.version}</Badge>
                     {release.isLatest ? <Badge tone="success">Latest</Badge> : null}
+                    {release.isActive && !release.isLatest ? <Badge tone="success">Active</Badge> : null}
                     <Badge tone={release.status === 'published' ? 'success' : release.status === 'draft' ? 'warning' : 'default'}>
                       {release.status}
                     </Badge>
                     <Badge tone="default">{release.storageType === 'local' ? 'Local Disk' : 'External URL'}</Badge>
                     <Badge tone="default">{String(release.installerType).toUpperCase()}</Badge>
+                    <Badge tone="default">{release.architecture || 'x64'}</Badge>
+                    <Badge tone="default">{resolveReleaseOs(release.platform, release.os)}</Badge>
                   </div>
                   <h2 className="mt-2 text-lg font-semibold text-ink">{release.title || `MultiX ${release.version}`}</h2>
                   <p className="text-xs text-muted">
                     {formatDate(release.releasedAt)} · {formatBytes(release.fileSize || 0)} · {release.downloadCount || 0} downloads
                   </p>
+                  {release.fileName || release.downloadFileName ? (
+                    <p className="mt-1 break-all font-mono text-xs text-muted">
+                      File: {release.fileName || release.downloadFileName}
+                    </p>
+                  ) : null}
                   {release.sha256 ? <p className="mt-1 break-all font-mono text-xs text-muted">SHA-256: {release.sha256}</p> : null}
-                  {release.changelog ? <p className="mt-2 text-sm text-muted">{release.changelog}</p> : null}
+                  {Array.isArray(release.releaseNotes) && release.releaseNotes.length ? (
+                    <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-muted">
+                      {release.releaseNotes.map((note, index) => (
+                        <li key={`${release._id}-note-${index}`}>{note}</li>
+                      ))}
+                    </ul>
+                  ) : release.changelog ? (
+                    <p className="mt-2 text-sm text-muted">{release.changelog}</p>
+                  ) : null}
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <Button variant="outline" size="sm" onClick={() => testDownload(release)}>
@@ -347,8 +438,11 @@ export function AdminReleases() {
         <form id="release-form" onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
           <Input label="Version" value={form.version} onChange={(e) => setForm({ ...form, version: e.target.value })} error={fieldErrors.version} />
           <Input label="Released at" type="datetime-local" value={form.releasedAt} onChange={(e) => setForm({ ...form, releasedAt: e.target.value })} />
+          <Input label="Architecture" placeholder="x64" value={form.architecture} onChange={(e) => setForm({ ...form, architecture: e.target.value })} error={fieldErrors.architecture} />
+          <Input label="OS" placeholder={defaultOsForPlatform(form.platform)} value={form.os} onChange={(e) => { setOsTouched(true); setForm({ ...form, os: e.target.value }); }} error={fieldErrors.os} />
           <Input label="Title" className="sm:col-span-2" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
           <Input label="Summary" className="sm:col-span-2" value={form.summary} onChange={(e) => setForm({ ...form, summary: e.target.value })} />
+          <Textarea label="What's New (one item per line)" className="sm:col-span-2" rows={4} placeholder={'Faster account switching\nImproved session isolation'} value={form.releaseNotes} onChange={(e) => setForm({ ...form, releaseNotes: e.target.value })} error={fieldErrors.releaseNotes} />
           <Textarea label="Changelog" className="sm:col-span-2" rows={4} value={form.changelog} onChange={(e) => setForm({ ...form, changelog: e.target.value })} />
           <Textarea label="Notes (Markdown)" className="sm:col-span-2" rows={4} value={form.notesMarkdown} onChange={(e) => setForm({ ...form, notesMarkdown: e.target.value })} />
 
@@ -391,11 +485,23 @@ export function AdminReleases() {
                 Installer file ({PLATFORM_META[form.platform].hint})
               </label>
               <input
+                key={form.platform}
                 type="file"
                 accept={PLATFORM_META[form.platform].accept}
-                onChange={(e) => setFile(e.target.files?.[0] || null)}
+                onChange={(e) => {
+                  const nextFile = e.target.files?.[0] || null;
+                  setFile(nextFile);
+                  const detected = detectInstallerType(nextFile?.name || '');
+                  if (detected) setForm((current) => ({ ...current, installerType: detected }));
+                }}
               />
               {file ? <p className="mt-1 text-xs text-muted">{file.name} · {formatBytes(file.size)}</p> : null}
+              <p className="mt-1 text-xs text-muted">
+                File size and SHA-256 are computed automatically on the server after upload.
+              </p>
+              {editing?.sha256 ? (
+                <p className="mt-1 break-all font-mono text-xs text-muted">Current SHA-256: {editing.sha256}</p>
+              ) : null}
               {progress > 0 && progress < 100 ? (
                 <div className="mt-2 h-2 w-full rounded bg-line">
                   <div className="h-2 rounded bg-accent" style={{ width: `${progress}%` }} />

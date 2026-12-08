@@ -11,6 +11,7 @@ import env, { allowedOrigins } from './config/env.js';
 import logger from './config/logger.js';
 import v1Routes from './routes/v1/index.js';
 import adminRoutes from './routes/adminRoutes.js';
+import publicReleasesRoutes from './routes/publicReleasesRoutes.js';
 import { noSqlSanitize } from './middlewares/sanitize.js';
 import { globalLimiter } from './middlewares/rateLimit.js';
 import { errorHandler, apiNotFound } from './middlewares/error.js';
@@ -75,6 +76,7 @@ export function createApp() {
 
   app.use(env.ADMIN_API_PREFIX, adminRoutes);
   app.use('/api/v1', v1Routes);
+  app.use('/api/releases', publicReleasesRoutes);
 
   app.use('/api', apiNotFound);
   app.use('/api/*', apiNotFound);

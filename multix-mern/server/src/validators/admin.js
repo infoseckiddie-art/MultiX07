@@ -130,13 +130,34 @@ const externalUrlField = z
     }
   }, 'External URL must be a direct https:// URL');
 
+const releaseNotesField = z
+  .preprocess((value) => {
+    if (value === undefined || value === null || value === '') return [];
+    if (Array.isArray(value)) return value;
+    const text = String(value).trim();
+    if (text.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(text);
+        return Array.isArray(parsed) ? parsed : [text];
+      } catch {
+        return [text];
+      }
+    }
+    return text.split(/\r?\n/);
+  }, z.array(z.string().trim().max(2000)).max(100))
+  .optional()
+  .default([]);
+
 export const releaseBodySchema = z
   .object({
     version: semverField,
-    platform: z.enum(['windows', 'linux', 'macos']).optional().default('windows'),
-    installerType: z.enum(['msi', 'exe', 'deb', 'appimage', 'dmg', 'zip']).optional(),
+    platform: z.enum(['windows', 'macos', 'linux']).optional().default('windows'),
+    architecture: z.string().trim().max(50).optional().default('x64'),
+    os: z.string().trim().max(100).optional(),
+    installerType: z.enum(['msi', 'exe', 'deb', 'appimage', 'dmg', 'zip', 'pkg', 'rpm', 'targz']).optional(),
     storageType: z.enum(['local', 'external']).optional(),
     externalUrl: externalUrlField.optional().default(''),
+    fileName: z.string().trim().max(200).optional().default(''),
     downloadFileName: z.string().trim().max(200).optional().default(''),
     fileSize: z.coerce.number().int().min(0).optional().default(0),
     sha256: z.string().trim().toLowerCase().refine((v) => v === '' || /^[a-f0-9]{64}$/.test(v), 'Invalid SHA-256').optional().default(''),
@@ -144,9 +165,12 @@ export const releaseBodySchema = z
     title: z.string().trim().max(200).optional().default(''),
     summary: z.string().trim().max(500).optional().default(''),
     notesMarkdown: z.string().max(20000).optional().default(''),
+    releaseNotes: releaseNotesField,
+    downloadUrl: z.string().trim().max(2000).optional().default(''),
     releasedAt: z.string().datetime().optional(),
-    status: z.enum(['draft', 'published', 'archived']).optional().default('draft'),
+    status: z.enum(['draft', 'published', 'archived']).optional(),
     isLatest: boolField.optional().default(false),
+    isActive: boolField.optional(),
     isMandatory: boolField.optional().default(false),
     minSupportedVersion: z.string().trim().refine((v) => v === '' || /^\d+\.\d+\.\d+/.test(v), 'Invalid SemVer').optional().default(''),
     publishNow: boolField.optional().default(false),

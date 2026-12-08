@@ -4,7 +4,11 @@ import { Release } from '../models/Release.js';
 import { ReleaseNotification } from '../models/ReleaseNotification.js';
 import * as releaseStorage from '../utils/releaseStorage.js';
 import { streamReleaseDownload } from '../utils/releaseDownload.js';
-import { getLatestReleaseGroups } from '../utils/releasePublic.js';
+import {
+  findLatestRelease,
+  getLatestReleaseGroups,
+  toPublicRelease,
+} from '../utils/releasePublic.js';
 import { Feedback } from '../models/Feedback.js';
 import { badRequest, notFound } from '../utils/AppError.js';
 import { ok, created } from '../utils/response.js';
@@ -29,21 +33,10 @@ export async function listAds(_req, res) {
 }
 
 export async function listReleases(_req, res) {
-  const releases = await Release.find({ status: 'published' }).sort({ isLatest: -1, createdAt: -1 }).lean();
-  return ok(
-    res,
-    releases.map(({ storageKey, ...release }) => {
-      const downloadAvailable = Boolean(
-        (release.storageType === 'local' && storageKey) ||
-          (release.storageType === 'external' && release.externalUrl)
-      );
-      return {
-        ...release,
-        downloadAvailable,
-        ...(downloadAvailable ? { downloadUrl: `/api/v1/releases/${release._id}/download` } : {}),
-      };
-    })
-  );
+  const releases = await Release.find({ status: 'published' })
+    .sort({ isLatest: -1, releasedAt: -1, createdAt: -1 })
+    .lean();
+  return ok(res, releases.map((release) => toPublicRelease(release)));
 }
 
 export async function latestReleasesByPlatform(_req, res) {
@@ -52,26 +45,17 @@ export async function latestReleasesByPlatform(_req, res) {
 }
 
 export async function latestRelease(req, res) {
-  const platform = req.query.platform || 'windows';
-  const release = await Release.findOne({ platform, status: 'published', isLatest: true }).sort({ createdAt: -1 }).lean();
+  const platform = String(req.query.platform || 'windows').trim().toLowerCase();
+  const release = await findLatestRelease(platform);
   if (!release) throw notFound('No releases published yet');
-  const { storageKey, ...rest } = release;
-  const downloadAvailable = Boolean(
-    (rest.storageType === 'local' && storageKey) ||
-      (rest.storageType === 'external' && rest.externalUrl)
-  );
-  return ok(res, {
-    ...rest,
-    downloadAvailable,
-    ...(downloadAvailable
-      ? { downloadUrl: `/api/v1/releases/latest/download?platform=${encodeURIComponent(platform)}` }
-      : {}),
-  });
+  return ok(res, toPublicRelease(release));
 }
 
 export async function downloadLatestRelease(req, res) {
-  const platform = req.query.platform || 'windows';
-  const release = await Release.findOne({ platform, status: 'published', isLatest: true });
+  const platform = String(req.query.platform || 'windows').trim().toLowerCase();
+  const found = await findLatestRelease(platform);
+  if (!found) throw notFound('No releases published yet');
+  const release = await Release.findById(found._id);
   if (!release) throw notFound('No releases published yet');
   await Release.findByIdAndUpdate(release._id, { $inc: { downloadCount: 1 } });
   const result = await streamReleaseDownload(res, release, false);

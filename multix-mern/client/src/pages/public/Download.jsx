@@ -1,6 +1,7 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Bell, Check, Copy, Download, ExternalLink, Monitor, ShieldCheck } from 'lucide-react';
+import { ArrowRight, Bell, Check, Copy, Download, Monitor, ShieldCheck } from 'lucide-react';
 import { publicApi } from '../../api/public.js';
 import { getErrorMessage, resolveApiUrl } from '../../api/client.js';
 import { useToast } from '../../context/ToastContext.jsx';
@@ -16,6 +17,7 @@ export function DownloadPage() {
   const { data: release, isLoading } = useQuery({
     queryKey: ['public', 'latest-release'],
     queryFn: async () => (await publicApi.latestRelease()).data.data,
+    retry: false,
   });
 
   const copySha = async () => {
@@ -45,6 +47,13 @@ export function DownloadPage() {
     },
     onError: (error) => toast.error(getErrorMessage(error)),
   });
+
+  const installerExtension = release?.installerType
+    ? `.${release.installerType === 'appimage' ? 'AppImage' : release.installerType}`
+    : '';
+  const downloadFileName =
+    release?.fileName ||
+    (release?.version ? `MultiX-${release.version}${installerExtension}` : undefined);
 
   return (
     <div className="relative mx-auto w-full max-w-5xl px-4 py-12 sm:px-6 lg:px-8">
@@ -76,7 +85,9 @@ export function DownloadPage() {
             </h2>
             <p className="mt-1 text-sm text-muted">
               Released {formatDate(release.releasedAt || release.publishedAt || release.createdAt)} ·{' '}
-              {formatBytes(release.fileSize || 0)}
+              {release.fileSizeLabel || formatBytes(release.fileSize || 0)}
+              {release.architecture ? ` · ${release.architecture}` : ''}
+              {release.os ? ` · ${release.os}` : ''}
             </p>
             {release.sha256 ? (
               <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -87,14 +98,32 @@ export function DownloadPage() {
                 </Button>
               </div>
             ) : null}
-            <div
-              className="prose-mx mt-5 max-w-none"
-              dangerouslySetInnerHTML={{ __html: renderMarkdown(release.changelog || release.notesMarkdown) }}
-            />
+            {Array.isArray(release.releaseNotes) && release.releaseNotes.length ? (
+              <div className="mt-5">
+                <p className="text-xs font-semibold uppercase tracking-wider text-muted">What&apos;s New</p>
+                <ul className="mt-2 space-y-2">
+                  {release.releaseNotes.map((note, index) => (
+                    <li key={`release-note-${index}`} className="flex items-start gap-2 text-sm text-muted">
+                      <Check className="mt-0.5 h-4 w-4 shrink-0 text-success" />
+                      {note}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : (
+              <div
+                className="prose-mx mt-5 max-w-none"
+                dangerouslySetInnerHTML={{ __html: renderMarkdown(release.changelog || release.notesMarkdown) }}
+              />
+            )}
 
             <div className="mt-6 flex flex-wrap gap-2">
               {release.downloadUrl ? (
-                <a href={resolveApiUrl(release.downloadUrl)} className="btn-primary">
+                <a
+                  href={resolveApiUrl(release.downloadUrl)}
+                  download={downloadFileName}
+                  className="btn-primary"
+                >
                   <Download className="h-4 w-4" /> Download for Desktop ({release.installerType?.toUpperCase()})
                 </a>
               ) : (
@@ -102,11 +131,9 @@ export function DownloadPage() {
                   <Bell className="h-4 w-4" /> Notify me about the build
                 </Button>
               )}
-              {release.downloadUrl ? (
-                <a href={resolveApiUrl(release.downloadUrl)} target="_blank" rel="noreferrer" className="btn-ghost">
-                  Release page <ExternalLink className="h-4 w-4" />
-                </a>
-              ) : null}
+              <Link to="/releases" className="btn-ghost">
+                Release page <ArrowRight className="h-4 w-4" />
+              </Link>
             </div>
           </Card>
 

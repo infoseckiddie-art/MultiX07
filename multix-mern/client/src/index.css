@@ -269,6 +269,17 @@
     will-change: transform;
   }
 
+  .os-download--recommended {
+    --os-border: #a5b4fc;
+    --os-border-width: 1.5px;
+    --os-shadow: 0 6px 20px -14px rgba(79, 70, 229, 0.4);
+  }
+
+  .dark .os-download.os-download--recommended {
+    --os-border: #6366f1;
+    --os-shadow: 0 6px 20px -14px rgba(99, 102, 241, 0.5);
+  }
+
   .os-download--primary {
     --os-surface: #eef2ff;
     --os-border: #6366f1;

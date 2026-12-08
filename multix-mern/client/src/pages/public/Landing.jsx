@@ -4,12 +4,12 @@ import { useQuery } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
 import {
   ArrowRight,
-  Download,  Check,
+  Download,
+  Check,
   Chrome,
   CircleDollarSign,
   Gauge,
   Layers,
-  Loader2,
   LockKeyhole,
   Rocket,
   ShieldCheck,
@@ -22,8 +22,8 @@ import { resolveApiUrl } from '../../api/client.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { Badge, Button, Card, Skeleton } from '../../components/ui.jsx';
 import { getLandingIcon } from '../../components/LandingIcons.jsx';
-import { LinuxIcon, MacIcon, WindowsIcon } from '../../components/OsIcons.jsx';
 import { TelegramIcon } from '../../components/BrandIcons.jsx';
+import { ReleaseDownloads } from '../../components/ReleaseDownloads.jsx';
 import { Modal } from '../../components/Modal.jsx';
 import { formatCurrency } from '../../utils/format.js';
 import { cn } from '../../utils/cn.js';
@@ -40,45 +40,11 @@ const accentHex = {
   rose: '#F43F5E',
 };
 
-const OS_DOWNLOADS = [
-  { key: 'windows', label: 'Windows', extension: '.msi', Icon: WindowsIcon },
-  { key: 'linux', label: 'Linux', extension: '.deb', Icon: LinuxIcon },
-  { key: 'macos', label: 'macOS', extension: '.dmg', Icon: MacIcon },
-];
-
-function detectVisitorOs() {
-  if (typeof navigator === 'undefined') return null;
-  const platform =
-    navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || '';
-  const value = String(platform).toLowerCase();
-  if (value.includes('win')) return 'windows';
-  if (value.includes('mac') || value.includes('darwin') || value.includes('iphone') || value.includes('ipad')) {
-    return 'macos';
-  }
-  if (value.includes('linux') || value.includes('ubuntu') || value.includes('x11')) return 'linux';
-  return null;
-}
-
-function installerExtension(release, fallback) {
-  if (!release?.installerType) return fallback;
-  const type = String(release.installerType);
-  return `.${type === 'appimage' ? 'AppImage' : type}`;
-}
-
 export function Landing() {
   const { user } = useAuth();
   const [modal, setModal] = useState(null);
   const [activeFilter, setActiveFilter] = useState('All');
   const [selectedPlatform, setSelectedPlatform] = useState(null);
-  const [detectedOs] = useState(detectVisitorOs);
-  const [downloadingOs, setDownloadingOs] = useState(null);
-
-  const handleDownloadStart = (key) => {
-    setDownloadingOs(key);
-    window.setTimeout(() => {
-      setDownloadingOs((current) => (current === key ? null : current));
-    }, 1600);
-  };
 
   const { data: plans, isLoading: plansLoading } = useQuery({
     queryKey: ['public', 'plans'],
@@ -98,7 +64,6 @@ export function Landing() {
   });
 
   const latest = releases?.[0];
-  const releasesByPlatform = landing?.releases || {};
   const promo = ads?.[0];
 
   const hero = landing?.hero || {};
@@ -197,73 +162,8 @@ export function Landing() {
                   <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-muted">
                     Download for desktop
                   </p>
-                  <div className="mt-3 grid gap-3 sm:grid-cols-3">
-                    {OS_DOWNLOADS.map(({ key, label, extension, Icon }, index) => {
-                      const release = releasesByPlatform[key];
-                      const available = Boolean(release?.downloadAvailable && release?.downloadUrl);
-                      const primary = detectedOs === key;
-                      const downloading = downloadingOs === key;
-                      const content = (
-                        <>
-                          <span className="os-download__inner">
-                            <span className="os-download__icon">
-                              <Icon className="h-5 w-5" />
-                            </span>
-                            <span className="os-download__text text-left">
-                              <span className="os-download__label text-sm font-semibold">{label}</span>
-                              <span className="os-download__meta mt-0.5 block text-xs">
-                                {available
-                                  ? `${installerExtension(release, extension)}${
-                                      release.version ? ` · v${release.version}` : ''
-                                    }`
-                                  : 'Coming Soon'}
-                              </span>
-                            </span>
-                            {available ? (
-                              downloading ? (
-                                <Loader2 className="os-download__arrow h-4 w-4 shrink-0 animate-spin" />
-                              ) : (
-                                <Download className="os-download__arrow h-4 w-4 shrink-0" />
-                              )
-                            ) : null}
-                          </span>
-                          {primary && available ? (
-                            <span className="os-download__badge">Recommended</span>
-                          ) : null}
-                        </>
-                      );
-
-                      return available ? (
-                        <a
-                          key={key}
-                          href={resolveApiUrl(release.downloadUrl)}
-                          download
-                          onClick={() => handleDownloadStart(key)}
-                          style={{ animationDelay: `${index * 70}ms` }}
-                          className={cn(
-                            'os-download',
-                            `os-download--${key}`,
-                            primary && 'os-download--primary'
-                          )}
-                        >
-                          {content}
-                        </a>
-                      ) : (
-                        <button
-                          key={key}
-                          type="button"
-                          disabled
-                          aria-disabled="true"
-                          style={{ animationDelay: `${index * 70}ms` }}
-                          className={cn(
-                            'os-download os-download--disabled',
-                            `os-download--${key}`
-                          )}
-                        >
-                          {content}
-                        </button>
-                      );
-                    })}
+                  <div className="mt-3">
+                    <ReleaseDownloads />
                   </div>
                 </div>
                 <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">

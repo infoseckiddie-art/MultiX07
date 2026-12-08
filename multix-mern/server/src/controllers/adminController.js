@@ -310,13 +310,20 @@ export async function listReleases(_req, res) {
     if (release.storageType === 'local') {
       fileExists = releaseStorage.fileExists(release.storageKey);
     }
-    return { ...release, fileExists };
+    return {
+      ...release,
+      os: releaseStorage.normalizeReleaseOs(release.platform, release.os),
+      fileExists,
+    };
   });
   return ok(res, enriched);
 }
 
 async function syncLatest(id, platform) {
-  await Release.updateMany({ _id: { $ne: id }, platform }, { $set: { isLatest: false } });
+  await Release.updateMany(
+    { _id: { $ne: id }, platform },
+    { $set: { isLatest: false, isActive: false } }
+  );
 }
 
 export async function createRelease(req, res) {
@@ -331,9 +338,9 @@ export async function createRelease(req, res) {
 
   if (isMultipart) {
     const file = req.file;
-    const installerType = releaseStorage.normalizeInstallerType(
-      payload.installerType || releaseStorage.installerTypeFromFileName(file.originalname)
-    );
+    const installerType =
+      releaseStorage.installerTypeForFileName(file.originalname) ||
+      releaseStorage.normalizeInstallerType(payload.installerType);
     if (!releaseStorage.isInstallerAllowed(platform, installerType)) {
       await releaseStorage.deleteLocalReleaseFile(path.basename(file.path));
       throw badRequest(`Installer type .${installerType} is not supported for ${platform}`);
@@ -361,7 +368,8 @@ export async function createRelease(req, res) {
     storageType = 'local';
     payload.installerType = installerType;
     payload.downloadFileName =
-      payload.downloadFileName || `MultiX-Setup-${payload.version}.${installerType}`;
+      payload.downloadFileName ||
+      `MultiX-Setup-${payload.version}${releaseStorage.installerFileExtension(installerType)}`;
   } else {
     if (!storageType) storageType = payload.externalUrl ? 'external' : 'local';
     if (storageType === 'external') {
@@ -379,37 +387,52 @@ export async function createRelease(req, res) {
     payload.installerType = installerType;
   }
 
-  const status = payload.publishNow ? 'published' : payload.status || 'draft';
-  const isLatest = Boolean(payload.setAsLatest || payload.isLatest);
+  const status = payload.publishNow
+    ? 'published'
+    : payload.status || (isMultipart ? 'published' : 'draft');
+  const releaseNotes = releaseStorage.normalizeReleaseNotes(payload.releaseNotes);
+  const fileName =
+    payload.fileName ||
+    payload.downloadFileName ||
+    `MultiX-Setup-${payload.version}${releaseStorage.installerFileExtension(payload.installerType)}`;
+  const shouldBeLatest =
+    Boolean(payload.setAsLatest || payload.isLatest) || status === 'published';
   const release = await Release.create({
     version: payload.version,
     platform,
+    architecture: payload.architecture || 'x64',
+    os: releaseStorage.normalizeReleaseOs(platform, payload.os),
     installerType: payload.installerType,
     storageType,
     storageKey,
     externalUrl: payload.externalUrl || '',
-    downloadFileName: payload.downloadFileName || `MultiX-Setup-${payload.version}.${payload.installerType}`,
+    fileName,
+    downloadFileName: fileName,
     fileSize,
     sha256,
-    changelog: payload.changelog || '',
+    changelog: payload.changelog || releaseNotes.join('\n'),
     title: payload.title || '',
     summary: payload.summary || '',
     notesMarkdown: payload.notesMarkdown || '',
+    releaseNotes,
     releasedAt: payload.releasedAt ? new Date(payload.releasedAt) : new Date(),
     status,
     isLatest: false,
+    isActive: false,
     isMandatory: Boolean(payload.isMandatory),
     minSupportedVersion: payload.minSupportedVersion || '',
     createdBy: req.user?._id || null,
     updatedBy: req.user?._id || null,
   });
 
-  if (isLatest && status === 'published') {
+  release.downloadUrl = `/api/releases/download/${release._id}`;
+  if (shouldBeLatest && status === 'published') {
     await syncLatest(release._id, release.platform);
     release.isLatest = true;
+    release.isActive = true;
     release.publishedAt = new Date();
-    await release.save();
   }
+  await release.save();
 
   await audit(req, { action: 'admin.release_create', targetType: 'release', targetId: release._id });
   return created(res, release);
@@ -419,15 +442,16 @@ export async function updateRelease(req, res) {
   const release = await Release.findById(req.params.id);
   if (!release) throw notFound('Release not found');
 
+  const previousPlatform = release.platform;
   const uploading = Boolean(req.file);
   let oldLocalKey = null;
 
   if (uploading) {
     req.setTimeout(10 * 60 * 1000);
     const platform = releaseStorage.normalizePlatform(req.body.platform || release.platform);
-    const installerType = releaseStorage.normalizeInstallerType(
-      req.body.installerType || release.installerType
-    );
+    const installerType =
+      releaseStorage.installerTypeForFileName(req.file.originalname) ||
+      releaseStorage.normalizeInstallerType(req.body.installerType || release.installerType);
     if (!releaseStorage.isInstallerAllowed(platform, installerType)) {
       await releaseStorage.deleteLocalReleaseFile(path.basename(req.file.path));
       throw badRequest(`Installer type .${installerType} is not supported for ${platform}`);
@@ -474,7 +498,7 @@ export async function updateRelease(req, res) {
     if (req.body.platform !== undefined) req.body.platform = targetPlatform;
   }
 
-  const fields = ['version', 'platform', 'installerType', 'storageType', 'externalUrl', 'downloadFileName', 'fileSize', 'sha256', 'changelog', 'title', 'summary', 'notesMarkdown', 'status', 'isMandatory', 'minSupportedVersion'];
+  const fields = ['version', 'platform', 'architecture', 'os', 'installerType', 'storageType', 'externalUrl', 'fileName', 'downloadFileName', 'fileSize', 'sha256', 'changelog', 'title', 'summary', 'notesMarkdown', 'status', 'isMandatory', 'minSupportedVersion'];
   const skip = new Set();
   if (uploading) {
     ['installerType', 'storageType', 'fileSize', 'sha256'].forEach((key) => skip.add(key));
@@ -485,16 +509,53 @@ export async function updateRelease(req, res) {
     if (skip.has(key)) continue;
     if (req.body[key] !== undefined) release[key] = req.body[key];
   }
+  if (req.body.os !== undefined) {
+    release.os = releaseStorage.normalizeReleaseOs(release.platform, req.body.os);
+  } else if (release.platform !== previousPlatform) {
+    release.os = releaseStorage.defaultOsForPlatform(release.platform);
+  } else {
+    release.os = releaseStorage.normalizeReleaseOs(release.platform, release.os);
+  }
+  if (req.body.releaseNotes !== undefined) {
+    const notes = releaseStorage.normalizeReleaseNotes(req.body.releaseNotes);
+    release.releaseNotes = notes;
+    if (!req.body.changelog) release.changelog = notes.join('\n');
+  }
+  if (req.body.downloadFileName && !req.body.fileName) {
+    release.fileName = req.body.downloadFileName;
+  } else if (req.body.fileName && !req.body.downloadFileName) {
+    release.downloadFileName = req.body.fileName;
+  }
   if (req.body.releasedAt) release.releasedAt = new Date(req.body.releasedAt);
-  if (req.body.isLatest === true || req.body.setAsLatest === true) {
+
+  const wantLatest = req.body.isLatest === true || req.body.setAsLatest === true;
+  if (wantLatest) {
+    if (release.status !== 'published') release.status = 'published';
     await syncLatest(release._id, release.platform);
     release.isLatest = true;
-    if (release.status !== 'published') release.status = 'published';
     release.publishedAt = new Date();
   }
-  if (req.body.status === 'published' && release.isLatest) {
-    release.publishedAt = release.publishedAt || new Date();
+
+  if (release.status === 'published') {
+    if (!release.isLatest) {
+      const otherLatest = await Release.exists({
+        _id: { $ne: release._id },
+        platform: release.platform,
+        status: 'published',
+        isLatest: true,
+        isActive: { $ne: false },
+      });
+      if (!otherLatest) {
+        release.isLatest = true;
+        release.publishedAt = release.publishedAt || new Date();
+      }
+    }
+    if (release.isLatest) release.isActive = true;
+  } else {
+    release.isLatest = false;
+    release.isActive = false;
   }
+  release.downloadUrl = `/api/releases/download/${release._id}`;
   release.updatedBy = req.user?._id || release.updatedBy;
   await release.save();
 
@@ -512,10 +573,12 @@ export async function setLatestRelease(req, res) {
   if (release.storageType === 'local') {
     if (!releaseStorage.fileExists(release.storageKey)) throw badRequest('Installer file missing on disk');
   }
-  if (release.status === 'draft') release.status = 'published';
+  if (release.status !== 'published') release.status = 'published';
   await syncLatest(release._id, release.platform);
   release.isLatest = true;
+  release.isActive = true;
   release.publishedAt = new Date();
+  release.downloadUrl = `/api/releases/download/${release._id}`;
   await release.save();
   await audit(req, { action: 'admin.release_set_latest', targetType: 'release', targetId: release._id });
   return ok(res, release);

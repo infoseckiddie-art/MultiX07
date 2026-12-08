@@ -73,6 +73,14 @@ function dmgBuffer() {
   return Buffer.concat([Buffer.from('koly'), Buffer.alloc(508, 0)]);
 }
 
+function pkgBuffer() {
+  return Buffer.concat([Buffer.from('xar!'), Buffer.from('macos package')]);
+}
+
+function targzBuffer() {
+  return Buffer.concat([Buffer.from([0x1f, 0x8b]), Buffer.from('linux tarball')]);
+}
+
 describe('releases', () => {
   it('uploads msi and computes sha256', async () => {
     const token = await login();
@@ -161,6 +169,7 @@ describe('releases', () => {
     expect(linux.status).toBe(201);
     expect(linux.body.data.platform).toBe('linux');
     expect(linux.body.data.installerType).toBe('deb');
+    expect(linux.body.data.os).toBe('Ubuntu / Debian / Linux');
 
     const macos = await request(app)
       .post(`${prefix}/releases`)
@@ -173,6 +182,7 @@ describe('releases', () => {
       .attach('installer', dmgBuffer(), 'multix.dmg');
     expect(macos.status).toBe(201);
     expect(macos.body.data.platform).toBe('macos');
+    expect(macos.body.data.os).toBe('macOS 12+');
 
     const grouped = await request(app).get('/api/v1/releases/latest/platforms');
     expect(grouped.status).toBe(200);
@@ -187,7 +197,9 @@ describe('releases', () => {
       expect(release.sha256).toMatch(/^[a-f0-9]{64}$/);
     }
     expect(grouped.body.data.linux.installerType).toBe('deb');
+    expect(grouped.body.data.linux.os).toBe('Ubuntu / Debian / Linux');
     expect(grouped.body.data.macos.installerType).toBe('dmg');
+    expect(grouped.body.data.macos.os).toBe('macOS 12+');
 
     const landing = await request(app).get('/api/v1/landing');
     expect(landing.status).toBe(200);
@@ -198,6 +210,45 @@ describe('releases', () => {
     const linuxDownload = await request(app).get(grouped.body.data.linux.downloadUrl);
     expect(linuxDownload.status).toBe(200);
     expect(linuxDownload.headers['content-disposition']).toContain('attachment');
+  });
+
+  it('serves grouped latest releases on /api/releases/latest and accepts new formats', async () => {
+    const token = await login();
+    const headers = { Authorization: `Bearer ${token}` };
+
+    const macos = await request(app)
+      .post(`${prefix}/releases`)
+      .set(headers)
+      .field('version', '4.0.0')
+      .field('platform', 'macos')
+      .field('installerType', 'dmg')
+      .attach('installer', pkgBuffer(), 'multix.pkg');
+    expect(macos.status).toBe(201);
+    expect(macos.body.data.installerType).toBe('pkg');
+    expect(macos.body.data.isActive).toBe(true);
+
+    const linux = await request(app)
+      .post(`${prefix}/releases`)
+      .set(headers)
+      .field('version', '4.0.0')
+      .field('platform', 'linux')
+      .field('installerType', 'appimage')
+      .attach('installer', targzBuffer(), 'multix.tar.gz');
+    expect(linux.status).toBe(201);
+    expect(linux.body.data.installerType).toBe('targz');
+    expect(linux.body.data.fileSize).toBeGreaterThan(0);
+    expect(linux.body.data.sha256).toMatch(/^[a-f0-9]{64}$/);
+
+    const latest = await request(app).get('/api/releases/latest');
+    expect(latest.status).toBe(200);
+    expect(latest.body.data.windows).toBeNull();
+    expect(latest.body.data.macos.installerType).toBe('pkg');
+    expect(latest.body.data.linux.installerType).toBe('targz');
+    expect(latest.body.data.macos.downloadUrl).toBeTruthy();
+
+    const download = await request(app).get(latest.body.data.linux.downloadUrl);
+    expect(download.status).toBe(200);
+    expect(download.headers['content-disposition']).toContain('attachment');
   });
 
   it('allows a per-platform external download URL', async () => {
