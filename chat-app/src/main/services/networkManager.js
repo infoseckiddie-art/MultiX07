@@ -877,6 +877,9 @@ class NetworkManager {
 
   /* ---------------- shutdown ---------------- */
   async shutdown() {
+    // Cancel bypasses the serialized lock so an in-flight bootstrap is killed
+    // immediately instead of blocking quit for up to the bootstrap timeout.
+    try { await this.torManager.cancel(); } catch { /* ignore */ }
     return this.lock.run(async () => {
       try { await this.torManager.stop(); } catch { /* ignore */ }
       try { await this._stopSingBox(); } catch { /* ignore */ }

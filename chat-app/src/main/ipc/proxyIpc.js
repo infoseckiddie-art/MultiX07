@@ -55,7 +55,7 @@ function register(ipcMain, wrap, { torManager, networkManager, config, sessionSt
     if (networkManager) await networkManager.applyToPartition(partitionName);
     else {
       const targetSession = session.fromPartition(partitionName);
-      await targetSession.setProxy({ mode: 'fixed_servers', proxyRules: `socks5://127.0.0.1:${tor.getSocksProxy?.() || '127.0.0.1:9050'}` });
+      await targetSession.setProxy({ mode: 'fixed_servers', proxyRules: `socks5://${tor.getSocksProxy?.() || '127.0.0.1:9150'}` });
     }
     return { success: true, partitionName };
   });
@@ -63,7 +63,7 @@ function register(ipcMain, wrap, { torManager, networkManager, config, sessionSt
   add('proxy:check-tor-status', async () => {
     const checkSession = session.fromPartition('temp:tor-check', { cache: false });
     try {
-      const proxyRules = tor.getProxyRules ? tor.getProxyRules() : (config ? config.TOR_SOCKS : 'socks5://127.0.0.1:9050');
+      const proxyRules = tor.getProxyRules ? tor.getProxyRules() : (config ? config.TOR_SOCKS : 'socks5://127.0.0.1:9150');
       await checkSession.setProxy({ mode: 'fixed_servers', proxyRules });
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 12000);

@@ -148,8 +148,8 @@ const ADS_POLL_MS = 30000;
 // Default zoom factor applied to every webview.
 const ZOOM_FACTOR = 0.75;
 
-// Tor SOCKS5 endpoint.
-const TOR_SOCKS = 'socks5://127.0.0.1:9050';
+// Tor SOCKS5 endpoint (dedicated app port; 9050 is left to system Tor).
+const TOR_SOCKS = 'socks5://127.0.0.1:9150';
 
 // Outgoing / incoming translator languages.
 const OUTGOING_LANGUAGES = [

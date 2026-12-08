@@ -100,7 +100,7 @@ export default function NetworkSettings() {
         ? 'Proxy Active'
         : null;
   const routeLabel = connectedMode === 'tor'
-    ? `Tor (127.0.0.1:${tor.torPort || 9050})`
+    ? `Tor (127.0.0.1:${tor.torPort || 9150})`
     : connectedMode === 'key'
       ? 'Access Key'
       : connectedMode === 'custom'
@@ -401,7 +401,7 @@ export default function NetworkSettings() {
               </span>
               <div className="min-w-0">
                 <p className="text-[13px] font-semibold text-ink">Tor anonymizer</p>
-                <p className="mt-0.5 text-xs text-ink-muted">Local SOCKS5 · {tor.socks || '127.0.0.1:9050'}</p>
+                <p className="mt-0.5 text-xs text-ink-muted">Local SOCKS5 · {tor.socks || '127.0.0.1:9150'}</p>
               </div>
             </div>
             <Badge variant={tor.available === false ? 'danger' : tor.available === true ? 'success' : 'neutral'}>
