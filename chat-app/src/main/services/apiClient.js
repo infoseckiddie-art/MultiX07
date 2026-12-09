@@ -8,6 +8,7 @@
 ============================================================= */
 
 const { z } = require('zod');
+const { app } = require('electron');
 
 const UserSchema = z
   .object({
@@ -97,8 +98,27 @@ class ApiClient {
       url = `${this.baseUrl}${input}`;
     }
 
+    // Never send a Bearer token over plaintext (except localhost in dev) and
+    // never follow redirects that could carry the Authorization header to a
+    // different origin.
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(url);
+    } catch {
+      throw new ApiClientError('Invalid API URL', 0, 'INVALID_URL');
+    }
+    const localDev = !app.isPackaged
+      && (parsedUrl.hostname === 'localhost'
+        || parsedUrl.hostname === '127.0.0.1'
+        || parsedUrl.hostname === '::1'
+        || parsedUrl.hostname === '[::1]');
+    if (parsedUrl.protocol !== 'https:' && !localDev) {
+      throw new ApiClientError('API requests must use HTTPS', 0, 'INSECURE_TRANSPORT');
+    }
+
     const response = await fetch(url, {
       ...init,
+      redirect: 'error',
       headers: { ...this.headers(), ...(init.headers || {}) },
     });
 

@@ -10,10 +10,13 @@ function addDays(date, days) {
 }
 
 async function redeemWithin(userId, { code, durationMonths }, dbSession) {
-  const invite = await InviteCode.findOne({ code: code.toUpperCase() }).session(dbSession);
+  const normalizedCode = code.toUpperCase();
+  const now = new Date();
+
+  const invite = await InviteCode.findOne({ code: normalizedCode }).session(dbSession);
   if (!invite) throw notFound('Invite code not found');
   if (invite.isUsed) throw conflict('This invite code has already been used');
-  if (invite.expiresAt && invite.expiresAt.getTime() <= Date.now()) {
+  if (invite.expiresAt && invite.expiresAt.getTime() <= now.getTime()) {
     throw badRequest('This invite code has expired');
   }
 
@@ -23,23 +26,46 @@ async function redeemWithin(userId, { code, durationMonths }, dbSession) {
   const user = await User.findById(userId).session(dbSession);
   if (!user) throw notFound('User not found');
 
-  const now = Date.now();
+  const claimed = await InviteCode.findOneAndUpdate(
+    {
+      _id: invite._id,
+      isUsed: false,
+      $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }],
+    },
+    { $set: { isUsed: true, usedBy: user._id, usedAt: now } },
+    { new: true, session: dbSession }
+  );
+
+  if (!claimed) {
+    const current = await InviteCode.findById(invite._id).session(dbSession);
+    if (!current) throw notFound('Invite code not found');
+    if (current.isUsed) throw conflict('This invite code has already been used');
+    throw badRequest('This invite code has expired');
+  }
+
+  const nowMs = now.getTime();
   const activeSamePlan =
     user.planSlug === plan.slug &&
     user.subscriptionExpiresAt &&
-    user.subscriptionExpiresAt.getTime() > now;
-  const currentExpiry = activeSamePlan ? user.subscriptionExpiresAt.getTime() : now;
+    user.subscriptionExpiresAt.getTime() > nowMs;
+  const currentExpiry = activeSamePlan ? user.subscriptionExpiresAt.getTime() : nowMs;
 
   user.planSlug = plan.slug;
   user.subscriptionExpiresAt = addDays(new Date(currentExpiry), durationMonths * 30);
-  await user.save({ session: dbSession });
 
-  invite.isUsed = true;
-  invite.usedBy = user._id;
-  invite.usedAt = new Date();
-  await invite.save({ session: dbSession });
+  try {
+    await user.save({ session: dbSession });
+  } catch (error) {
+    if (!dbSession) {
+      await InviteCode.updateOne(
+        { _id: claimed._id, isUsed: true },
+        { $set: { isUsed: false, usedBy: null, usedAt: null } }
+      ).catch(() => {});
+    }
+    throw error;
+  }
 
-  return { user, plan, invite };
+  return { user, plan, invite: claimed };
 }
 
 export async function redeemInvite(userId, payload) {

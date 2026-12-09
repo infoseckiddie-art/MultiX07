@@ -7,3 +7,5 @@ release/
 .DS_Store
 *.log
 *.deb
+SECURITY_AUDIT.md
+AGENTS.md

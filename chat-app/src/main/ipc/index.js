@@ -59,7 +59,7 @@ function registerIpc(ipcMain, { apiClient, sessionStore, torManager, networkMana
   const modules = [
     authIpc.register(ipcMain, wrap, { apiClient, sessionStore, config }),
     accountsIpc.register(ipcMain, wrap, { apiClient, sessionStore, config, networkManager }),
-    proxyIpc.register(ipcMain, wrap, { torManager, networkManager, config, sessionStore }),
+    proxyIpc.register(ipcMain, wrap, { torManager, networkManager, config, sessionStore, apiClient }),
     translateIpc.register(ipcMain, wrap, { apiClient, sessionStore, config }),
     systemIpc.register(ipcMain, wrap, { apiClient, sessionStore, config, webviewPreloadUrl }),
   ];

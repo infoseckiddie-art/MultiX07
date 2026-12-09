@@ -45,6 +45,17 @@ export const adminLoginLimiter = make({
   max: 8,
   message: 'Too many admin sign-in attempts. Please wait.',
 });
+export const sessionLimiter = make({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  message: 'Too many session requests. Please wait and try again.',
+});
+export const passwordChangeLimiter = make({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  message: 'Too many password change attempts. Please wait and try again.',
+  keyGenerator: (req) => String(req.user?._id || req.ip),
+});
 export const publicWriteLimiter = make({ windowMs: 60 * 60 * 1000, max: 30 });
 export const translateLimiter = make({
   windowMs: 60 * 1000,

@@ -17,13 +17,17 @@ import {
   changeEmailVerifyBodySchema,
 } from '../../validators/user.js';
 import { idParamsSchema } from '../../validators/common.js';
-import { otpLimiter, otpVerifyLimiter } from '../../middlewares/rateLimit.js';
+import {
+  otpLimiter,
+  otpVerifyLimiter,
+  passwordChangeLimiter,
+} from '../../middlewares/rateLimit.js';
 
 const router = Router();
 
 router.use(requireAuth);
 router.patch('/me', validate({ body: updateProfileBodySchema }), asyncHandler(updateProfile));
-router.patch('/me/password', validate({ body: changePasswordBodySchema }), asyncHandler(changePassword));
+router.patch('/me/password', passwordChangeLimiter, validate({ body: changePasswordBodySchema }), asyncHandler(changePassword));
 router.post('/me/email/request-otp', otpLimiter, validate({ body: changeEmailRequestBodySchema }), asyncHandler(requestEmailChange));
 router.post('/me/email/verify', otpVerifyLimiter, validate({ body: changeEmailVerifyBodySchema }), asyncHandler(verifyEmailChange));
 router.get('/me/sessions', asyncHandler(getSessions));

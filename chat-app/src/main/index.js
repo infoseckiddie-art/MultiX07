@@ -4,7 +4,7 @@
    webview security policy, and IPC registration.
 ============================================================= */
 
-const { app, BrowserWindow, ipcMain, session } = require('electron');
+const { app, BrowserWindow, ipcMain, session, shell } = require('electron');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { ApiClient } = require('./services/apiClient');
@@ -23,19 +23,133 @@ let apiClient = null;
 // `will-attach-webview`'s webPreferences expects.
 const webviewPreloadPath = path.join(__dirname, '..', 'preload', 'webview.js');
 const webviewPreloadUrl = pathToFileURL(webviewPreloadPath).href;
+const rendererRootUrl = pathToFileURL(path.join(__dirname, '..', 'renderer')).href;
 
-// The live translator preload is only injected into Telegram Web and
-// WhatsApp Web. All other platforms are plain webviews.
-function isLiveTranslationUrl(value) {
+// Exact host allowlist for webviews. Deliberately excludes wildcard
+// subdomains so a compromised or look-alike host cannot load a webview.
+const TRUSTED_WEBVIEW_HOSTS = new Set(
+  Object.values(config.PLATFORMS)
+    .map((platform) => {
+      try { return new URL(platform.url).hostname.toLowerCase(); } catch { return ''; }
+    })
+    .filter(Boolean)
+);
+// Google sign-in for Gmail happens on a separate exact host.
+TRUSTED_WEBVIEW_HOSTS.add('accounts.google.com');
+TRUSTED_WEBVIEW_HOSTS.add('myaccount.google.com');
+// AI tool drawer webviews (exact hosts).
+TRUSTED_WEBVIEW_HOSTS.add('translate.google.com');
+TRUSTED_WEBVIEW_HOSTS.add('copilot.microsoft.com');
+TRUSTED_WEBVIEW_HOSTS.add('chat.deepseek.com');
+// Microsoft sign-in hosts used by the Copilot tool.
+TRUSTED_WEBVIEW_HOSTS.add('login.microsoftonline.com');
+TRUSTED_WEBVIEW_HOSTS.add('login.live.com');
+TRUSTED_WEBVIEW_HOSTS.add('login.microsoft.com');
+TRUSTED_WEBVIEW_HOSTS.add('account.microsoft.com');
+
+// The live translator preload is only injected into the exact Telegram Web
+// and WhatsApp Web hosts. All other platforms are plain webviews.
+const TRUSTED_TRANSLATION_HOSTS = new Set(['web.telegram.org', 'web.whatsapp.com']);
+
+function httpsHostOf(value) {
   try {
-    const host = new URL(String(value || '')).hostname.toLowerCase();
-    return host === 'web.telegram.org'
-      || host.endsWith('.telegram.org')
-      || host === 'web.whatsapp.com'
-      || host.endsWith('.whatsapp.com');
+    const url = new URL(String(value || ''));
+    return url.protocol === 'https:' ? url.hostname.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+function isTrustedWebviewUrl(value) {
+  const host = httpsHostOf(value);
+  return Boolean(host && TRUSTED_WEBVIEW_HOSTS.has(host));
+}
+
+function isTrustedTranslationUrl(value) {
+  const host = httpsHostOf(value);
+  return Boolean(host && TRUSTED_TRANSLATION_HOSTS.has(host));
+}
+
+function isAppOrigin(value) {
+  try {
+    const url = new URL(String(value || ''));
+    if (url.protocol === 'file:') {
+      return url.href === rendererRootUrl || url.href.startsWith(`${rendererRootUrl}/`);
+    }
+    if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) {
+      const dev = new URL(process.env.ELECTRON_RENDERER_URL);
+      return url.origin === dev.origin;
+    }
+    return false;
   } catch {
     return false;
   }
+}
+
+function openExternalIfHttps(value) {
+  try {
+    const url = new URL(String(value || ''));
+    if (url.protocol === 'https:') void shell.openExternal(url.href);
+  } catch { /* ignore invalid URLs */ }
+}
+
+// Block top-level navigation away from the local app origin in the main
+// window so the trusted preload never runs against remote content.
+function guardMainWindowNavigation(event, url) {
+  if (isAppOrigin(url)) return;
+  event.preventDefault();
+  openExternalIfHttps(url);
+}
+
+// Attach navigation/popup guards to each guest webview. Only exact trusted
+// https hosts may be navigated to; everything else is denied and, when safe,
+// handed to the OS browser.
+function attachWebviewGuards(guest) {
+  if (!guest || guest.__multixGuardsAttached) return;
+  guest.__multixGuardsAttached = true;
+
+  const guard = (event, url) => {
+    if (!url || url === 'about:blank') return;
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'about:') return;
+      if (parsed.protocol === 'https:' && TRUSTED_WEBVIEW_HOSTS.has(parsed.hostname.toLowerCase())) {
+        return;
+      }
+    } catch {
+      event.preventDefault();
+      return;
+    }
+    event.preventDefault();
+    openExternalIfHttps(url);
+  };
+
+  guest.on('will-navigate', guard);
+  guest.on('will-redirect', guard);
+
+  // Programmatic `webview.src` changes bypass will-navigate, so also stop any
+  // top-level navigation that lands outside the exact allowlist.
+  guest.on('did-start-navigation', (_event, url, _isInPlace, isMainFrame) => {
+    if (!isMainFrame || !url) return;
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'about:' || parsed.protocol === 'chrome-error:') {
+        return;
+      }
+      if (parsed.protocol === 'https:' && TRUSTED_WEBVIEW_HOSTS.has(parsed.hostname.toLowerCase())) {
+        return;
+      }
+    } catch { /* fall through to block */ }
+
+    try { guest.stop(); } catch { /* ignore */ }
+    try { guest.loadURL('about:blank'); } catch { /* ignore */ }
+  });
+
+  // No `allowpopups`: guest windows are denied and https links open externally.
+  guest.setWindowOpenHandler(({ url }) => {
+    openExternalIfHttps(url);
+    return { action: 'deny' };
+  });
 }
 
 // Network/compositor performance: avoid UDP QUIC stalls over VPN/TUN
@@ -124,14 +238,29 @@ function createWindow() {
   mainWindow.webContents.on('will-attach-webview', (event, webPreferences, params) => {
     const src = params && typeof params.src === 'string' ? params.src : '';
     const requestedPreload = params && typeof params.preload === 'string' ? params.preload : '';
-    if (isLiveTranslationUrl(src) || (!src && requestedPreload)) {
+
+    // Reject untrusted initial sources outright. `about:blank` is the
+    // placeholder used by lazily-loaded tool webviews.
+    const srcIsBlank = !src || src.startsWith('about:');
+    if (src && !srcIsBlank && !isTrustedWebviewUrl(src)) {
+      event.preventDefault();
+      return;
+    }
+
+    const requestedPreloadMatches = requestedPreload
+      && (requestedPreload === webviewPreloadUrl || requestedPreload === webviewPreloadPath);
+    if (isTrustedTranslationUrl(src) || (!src && requestedPreloadMatches)) {
       webPreferences.preload = webviewPreloadPath;
     } else {
       delete webPreferences.preload;
     }
+
     webPreferences.contextIsolation = true;
     webPreferences.nodeIntegration = false;
-    webPreferences.sandbox = false;
+    webPreferences.nodeIntegrationInSubFrames = false;
+    webPreferences.sandbox = true;
+    webPreferences.webSecurity = true;
+    webPreferences.allowRunningInsecureContent = false;
     webPreferences.devTools = !app.isPackaged;
 
     // Track partitions so the network engine can apply proxy to all
@@ -148,6 +277,7 @@ function createWindow() {
 
   // Dev-only load timing so regressions are visible in the terminal.
   mainWindow.webContents.on('did-attach-webview', (_event, guest) => {
+    attachWebviewGuards(guest);
     if (app.isPackaged) return;
     const accountId = webviewAccountLabel(guest);
     let startedAt = Date.now();
@@ -182,17 +312,13 @@ function createWindow() {
     });
   });
 
+  // Block navigation away from the local app origin in the main window.
+  mainWindow.webContents.on('will-navigate', guardMainWindowNavigation);
+  mainWindow.webContents.on('will-redirect', guardMainWindowNavigation);
+
   // Only allow https external navigation; everything else opens externally.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    try {
-      const u = new URL(url);
-      if (u.protocol === 'https:') {
-        const { shell } = require('electron');
-        void shell.openExternal(url);
-      }
-    } catch {
-      // ignore invalid URLs
-    }
+    openExternalIfHttps(url);
     return { action: 'deny' };
   });
 

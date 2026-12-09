@@ -18,6 +18,7 @@
 ============================================================= */
 
 const { app, net } = require('electron');
+const nodeNet = require('node:net');
 
 const GOOGLE_BASE = 'https://translate.googleapis.com/translate_a/single';
 const MYMEMORY_BASE = 'https://api.mymemory.translated.net/get';
@@ -163,6 +164,101 @@ function normalizeContext(value) {
     }));
 }
 
+/* ---- BYOK URL safety ---- */
+
+function isForbiddenByokHost(hostname) {
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!host) return true;
+  if (host === 'localhost' || host.endsWith('.localhost') || host === 'localhost.localdomain') return true;
+  if (host.endsWith('.internal') || host.endsWith('.local') || host === 'metadata.google.internal') return true;
+
+  const family = nodeNet.isIP(host);
+  if (family === 4) {
+    const parts = host.split('.').map((part) => Number(part));
+    if (parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+
+  if (family === 6) {
+    const lower = host.toLowerCase();
+    if (lower === '::1' || lower === '::') return true;
+    if (/^f[cd][0-9a-f]{2}:/.test(lower)) return true;
+    if (/^fe[89ab][0-9a-f]:/.test(lower)) return true;
+    if (lower.startsWith('::ffff:')) {
+      const mapped = lower.slice(7);
+      if (nodeNet.isIP(mapped) === 4) return isForbiddenByokHost(mapped);
+      const groups = mapped.split(':');
+      if (groups.length >= 2) {
+        const hi = parseInt(groups[groups.length - 2], 16);
+        const lo = parseInt(groups[groups.length - 1], 16);
+        if (Number.isFinite(hi) && Number.isFinite(lo)) {
+          const dotted = [
+            (hi >> 8) & 0xff,
+            hi & 0xff,
+            (lo >> 8) & 0xff,
+            lo & 0xff,
+          ].join('.');
+          return isForbiddenByokHost(dotted);
+        }
+      }
+    }
+    return false;
+  }
+
+  return false;
+}
+
+// Validates a user-supplied OpenAI-compatible endpoint before an API key is
+// ever attached. Requires HTTPS and rejects loopback/private/metadata hosts.
+function validateByokBaseUrl(value) {
+  const raw = String(value || '').trim();
+  if (!raw) {
+    const error = new Error('BYOK base URL is required');
+    error.code = 'BYOK_INVALID_BASE_URL';
+    throw error;
+  }
+
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    const error = new Error('BYOK base URL is not a valid URL');
+    error.code = 'BYOK_INVALID_BASE_URL';
+    throw error;
+  }
+
+  if (url.protocol !== 'https:') {
+    const error = new Error('BYOK base URL must use https://');
+    error.code = 'BYOK_INVALID_BASE_URL';
+    throw error;
+  }
+  if (url.username || url.password) {
+    const error = new Error('BYOK base URL must not contain credentials');
+    error.code = 'BYOK_INVALID_BASE_URL';
+    throw error;
+  }
+  if (url.search || url.hash) {
+    const error = new Error('BYOK base URL must not contain a query string or fragment');
+    error.code = 'BYOK_INVALID_BASE_URL';
+    throw error;
+  }
+  if (isForbiddenByokHost(url.hostname)) {
+    const error = new Error('BYOK base URL must not target localhost, private networks, or link-local addresses');
+    error.code = 'BYOK_INVALID_BASE_URL';
+    throw error;
+  }
+
+  return url.toString().replace(/\/+$/, '');
+}
+
 /* ---- translator settings (mode/tone persisted, byok key encrypted) ---- */
 
 function maskApiKey(value) {
@@ -189,10 +285,16 @@ function getTranslatorSettings() {
     stored = {};
   }
   const apiKey = readByokSecret();
+  let byokBaseUrl = String(stored.byokBaseUrl || DEFAULT_BYOK_BASE_URL).trim() || DEFAULT_BYOK_BASE_URL;
+  try {
+    byokBaseUrl = validateByokBaseUrl(byokBaseUrl);
+  } catch {
+    byokBaseUrl = DEFAULT_BYOK_BASE_URL;
+  }
   return {
     mode: normalizeMode(stored.mode),
     tone: normalizeTone(stored.tone),
-    byokBaseUrl: String(stored.byokBaseUrl || DEFAULT_BYOK_BASE_URL).trim() || DEFAULT_BYOK_BASE_URL,
+    byokBaseUrl,
     byokModel: String(stored.byokModel || DEFAULT_BYOK_MODEL).trim() || DEFAULT_BYOK_MODEL,
     hasApiKey: Boolean(apiKey),
     apiKeyMasked: maskApiKey(apiKey),
@@ -202,12 +304,15 @@ function getTranslatorSettings() {
 function setTranslatorSettings(partial = {}) {
   const sessionStore = getSessionStore();
   const current = getTranslatorSettings();
+  let byokBaseUrl = current.byokBaseUrl;
+  if (partial.byokBaseUrl !== undefined) {
+    const raw = String(partial.byokBaseUrl || '').trim();
+    byokBaseUrl = raw ? validateByokBaseUrl(raw) : DEFAULT_BYOK_BASE_URL;
+  }
   const next = {
     mode: partial.mode === undefined ? current.mode : normalizeMode(partial.mode),
     tone: partial.tone === undefined ? current.tone : normalizeTone(partial.tone),
-    byokBaseUrl: partial.byokBaseUrl === undefined
-      ? current.byokBaseUrl
-      : String(partial.byokBaseUrl || '').trim() || DEFAULT_BYOK_BASE_URL,
+    byokBaseUrl,
     byokModel: partial.byokModel === undefined
       ? current.byokModel
       : String(partial.byokModel || '').trim() || DEFAULT_BYOK_MODEL,
@@ -510,9 +615,10 @@ async function callByokTranslator({ text, targetLang, tone, context }, settings)
     throw error;
   }
 
-  const baseUrl = String(settings.byokBaseUrl || DEFAULT_BYOK_BASE_URL).replace(/\/+$/, '');
+  const baseUrl = validateByokBaseUrl(settings.byokBaseUrl || DEFAULT_BYOK_BASE_URL);
   const response = await net.fetch(`${baseUrl}/chat/completions`, {
     method: 'POST',
+    redirect: 'error',
     signal: AbortSignal.timeout(CLOUD_TIMEOUT_MS),
     headers: {
       'Content-Type': 'application/json',
@@ -724,4 +830,5 @@ module.exports = {
   normalizeMode,
   normalizeTone,
   providerLangCode,
+  validateByokBaseUrl,
 };

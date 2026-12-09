@@ -107,6 +107,10 @@ const forceAdminUpdate =
   process.argv.includes('--update-admin') || process.env.SEED_FORCE_ADMIN_UPDATE === 'true';
 
 async function seedAdmin() {
+  if (env.NODE_ENV === 'production') {
+    logger.warn('Refusing to seed the default admin account in production');
+    return;
+  }
   const passwordHash = await bcrypt.hash(env.SEED_ADMIN_PASSWORD, 12);
   const existing = await User.findOne({
     $or: [{ email: env.SEED_ADMIN_EMAIL }, { username: env.SEED_ADMIN_USERNAME }],
@@ -157,6 +161,10 @@ async function seedAdmin() {
 }
 
 async function seedDemoUser() {
+  if (env.NODE_ENV === 'production') {
+    logger.warn('Refusing to seed the demo account in production');
+    return;
+  }
   if (!env.SEED_DEMO_USER) return;
   const email = 'demo@multix07.local';
   const passwordHash = await bcrypt.hash('Demo1234!', 12);

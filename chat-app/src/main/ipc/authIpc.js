@@ -69,14 +69,15 @@ function register(ipcMain, wrap, { apiClient, sessionStore, config: _config }) {
         accessToken: result.accessToken,
         expiresAt: tokenExpiry(result.accessToken),
       });
-      sessionStore.setUser(result.user);
+      const user = sessionStore.sanitizeUser(result.user);
+      sessionStore.setUser(user);
       sessionStore.clearLicense();
 
       return {
         success: true,
         data: {
           accessToken: result.accessToken,
-          user: result.user,
+          user,
         },
       };
     })
@@ -98,8 +99,9 @@ function register(ipcMain, wrap, { apiClient, sessionStore, config: _config }) {
 
     try {
       const result = await apiClient.me();
-      sessionStore.setUser(result.user);
-      return { activated: true, user: result.user, offline: false, ...sessionInfo(sessionStore) };
+      const user = sessionStore.sanitizeUser(result.user);
+      sessionStore.setUser(user);
+      return { activated: true, user, offline: false, ...sessionInfo(sessionStore) };
     } catch (err) {
       if (err && err.status === 401) {
         sessionStore.clearTokens();

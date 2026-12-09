@@ -23,7 +23,7 @@ export function createApp() {
   const app = express();
 
   app.disable('x-powered-by');
-  app.set('trust proxy', 1);
+  app.set('trust proxy', env.TRUST_PROXY);
 
   app.use(
     helmet({
@@ -80,8 +80,6 @@ export function createApp() {
 
   app.use('/api', apiNotFound);
   app.use('/api/*', apiNotFound);
-
-  app.use(['/admin', '/admin/login'], apiNotFound);
 
   if (fs.existsSync(clientDist)) {
     app.use(

@@ -106,6 +106,7 @@ class NetworkManager {
     // key mode
     this.singBoxChild = null;
     this.singBoxPort = null;
+    this.singBoxConfigPath = null;
     this.singBoxStatus = 'stopped';       // stopped|starting|running|failed|binary_missing
     this.singBoxError = null;
     this.activeKeyId = null; // loaded in init() after app ready
@@ -354,6 +355,9 @@ class NetworkManager {
 
   /* ---------------- init ---------------- */
   async init() {
+    // Remove any stale runtime config left behind by a previous crash.
+    try { this._removeSingBoxConfigSync(); } catch { /* ignore */ }
+
     // Load persisted (non-secret + safeStorage-encrypted) prefs AFTER
     // app ready; still always launch in `system`, Tor OFF, no child.
     try { this.routingScope = sessionStore.getPref(SCOPE_PREF, 'proxy-platforms') || 'proxy-platforms'; } catch { this.routingScope = 'proxy-platforms'; }
@@ -677,6 +681,36 @@ class NetworkManager {
     return profiles.find((p) => p.id === this.activeKeyId) || null;
   }
 
+  _singBoxConfigDir() {
+    return path.join(app.getPath('userData'), 'proxy');
+  }
+
+  _singBoxConfigPath() {
+    return path.join(this._singBoxConfigDir(), 'sing-box-config.json');
+  }
+
+  _writeSingBoxConfig(configPath, singBoxConfig) {
+    const data = JSON.stringify(singBoxConfig, null, 2);
+    const tmpPath = `${configPath}.tmp`;
+    if (process.platform === 'win32') {
+      fs.writeFileSync(tmpPath, data);
+    } else {
+      fs.writeFileSync(tmpPath, data, { mode: 0o600 });
+      try { fs.chmodSync(tmpPath, 0o600); } catch { /* best effort */ }
+    }
+    fs.renameSync(tmpPath, configPath);
+    if (process.platform !== 'win32') {
+      try { fs.chmodSync(configPath, 0o600); } catch { /* best effort */ }
+    }
+  }
+
+  _removeSingBoxConfigSync() {
+    const configPath = this.singBoxConfigPath || this._singBoxConfigPath();
+    this.singBoxConfigPath = null;
+    try { fs.rmSync(configPath, { force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(`${configPath}.tmp`, { force: true }); } catch { /* ignore */ }
+  }
+
   async _startSingBoxForActiveKey(payload = {}) {
     // If caller passed a raw key, validate + use it ephemerally.
     let profile = null;
@@ -714,20 +748,31 @@ class NetworkManager {
     // local free port
     const port = await getAvailablePort(0, '127.0.0.1');
 
-    // runtime config in userData/proxy/sing-box-config.json
-    const configDir = path.join(app.getPath('userData'), 'proxy');
-    fs.mkdirSync(configDir, { recursive: true });
-    const configPath = path.join(configDir, 'sing-box-config.json');
+    // runtime config in userData/proxy/sing-box-config.json (0600 on POSIX)
+    const configDir = this._singBoxConfigDir();
+    fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
+    if (process.platform !== 'win32') {
+      try { fs.chmodSync(configDir, 0o700); } catch { /* best effort */ }
+    }
+    const configPath = this._singBoxConfigPath();
+    this.singBoxConfigPath = configPath;
     const singBoxConfig = buildSingBoxConfig(profile, port, '127.0.0.1');
-    const tmpPath = `${configPath}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(singBoxConfig, null, 2));
-    fs.renameSync(tmpPath, configPath);
+    try {
+      this._writeSingBoxConfig(configPath, singBoxConfig);
+    } catch (err) {
+      this._removeSingBoxConfigSync();
+      this.singBoxStatus = 'failed';
+      this.singBoxError = err && err.message;
+      this._broadcast({ key: { ...this.getState().key, singBoxStatus: 'failed' } });
+      return { success: false, reason: 'config_write_failed', error: this.singBoxError };
+    }
 
     let child;
     try {
       const { spawn } = require('node:child_process');
       child = spawn(binary.path, ['run', '-c', configPath], { detached: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     } catch (err) {
+      this._removeSingBoxConfigSync();
       this.singBoxStatus = 'failed';
       this.singBoxError = err && err.message;
       this._broadcast({ key: { ...this.getState().key, singBoxStatus: 'failed' } });
@@ -738,6 +783,8 @@ class NetworkManager {
     this.singBoxPort = port;
 
     child.on('error', (err) => {
+      if (this.singBoxChild !== child) return;
+      this._removeSingBoxConfigSync();
       this.singBoxStatus = 'failed';
       this.singBoxError = err && err.message;
       this._broadcast({ key: { ...this.getState().key, singBoxStatus: 'failed' } });
@@ -745,6 +792,7 @@ class NetworkManager {
     child.on('close', (code) => {
       if (this.singBoxChild === child) {
         this.singBoxChild = null;
+        this._removeSingBoxConfigSync();
         if (this.singBoxStatus === 'running' || this.singBoxStatus === 'starting') {
           this.singBoxStatus = 'stopped';
           this._broadcast({ key: { ...this.getState().key, singBoxStatus: 'stopped' } });
@@ -785,6 +833,7 @@ class NetworkManager {
     this.singBoxChild = null;
     this.singBoxPort = null;
     if (child) await terminateChild(child, { graceMs: 2500 });
+    this._removeSingBoxConfigSync();
     this.singBoxStatus = 'stopped';
     this.singBoxError = null;
   }
@@ -792,6 +841,8 @@ class NetworkManager {
   killSync() {
     killChildSync(this.singBoxChild);
     this.singBoxChild = null;
+    this.singBoxPort = null;
+    this._removeSingBoxConfigSync();
     this.torManager.killSync();
   }
 
@@ -880,10 +931,12 @@ class NetworkManager {
     // Cancel bypasses the serialized lock so an in-flight bootstrap is killed
     // immediately instead of blocking quit for up to the bootstrap timeout.
     try { await this.torManager.cancel(); } catch { /* ignore */ }
-    return this.lock.run(async () => {
+    const result = await this.lock.run(async () => {
       try { await this.torManager.stop(); } catch { /* ignore */ }
       try { await this._stopSingBox(); } catch { /* ignore */ }
     });
+    this._removeSingBoxConfigSync();
+    return result;
   }
 }
 

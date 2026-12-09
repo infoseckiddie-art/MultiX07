@@ -9,16 +9,20 @@
 const { session } = require('electron');
 const { z } = require('zod');
 
+// Electron partitions use an optional `persist:` prefix; the remainder must
+// be a simple token so it cannot be used to reach arbitrary sessions.
+const PARTITION_NAME_RE = /^(persist:)?[A-Za-z0-9_.-]+$/;
+
 const CreateAccountBody = z.object({
   platform: z.string().trim().min(1).max(40).optional().default('telegram'),
   accountName: z.string().trim().min(1).max(120),
-  partitionName: z.string().trim().min(1).max(120),
+  partitionName: z.string().trim().min(1).max(120).regex(PARTITION_NAME_RE, 'Invalid partition name'),
   platformUrl: z.string().trim().max(500).optional().default(''),
 });
 
 const DeleteAccountBody = z.object({
   accountId: z.string().trim().min(1).optional(),
-  partitionName: z.string().trim().min(1).max(120).optional(),
+  partitionName: z.string().trim().min(1).max(120).regex(PARTITION_NAME_RE, 'Invalid partition name').optional(),
 });
 
 function accountPrefsKey(accountId) {
@@ -170,6 +174,24 @@ function register(ipcMain, wrap, { apiClient, sessionStore, config, networkManag
       const parsed = DeleteAccountBody.parse(raw);
       if (!parsed.accountId && !parsed.partitionName) {
         return { success: false, error: 'accountId or partitionName required', code: 'BAD_REQUEST' };
+      }
+
+      // Only clear a partition that belongs to one of this user's accounts.
+      if (parsed.partitionName) {
+        let known = false;
+        try {
+          const { accounts } = await apiClient.accounts();
+          known = accounts.some((account) => {
+            if (String(account.partitionName || '') !== parsed.partitionName) return false;
+            if (!parsed.accountId) return true;
+            return String(account._id || account.id || '') === parsed.accountId;
+          });
+        } catch {
+          known = false;
+        }
+        if (!known) {
+          return { success: false, error: 'Unknown account partition', code: 'BAD_REQUEST' };
+        }
       }
 
       await apiClient.deleteAccount({

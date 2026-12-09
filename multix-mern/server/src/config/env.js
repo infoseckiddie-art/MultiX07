@@ -12,9 +12,22 @@ const bool = (fallback) =>
     .optional()
     .transform((value) => (value === undefined ? fallback : value === 'true'));
 
+const trustProxy = z
+  .string()
+  .optional()
+  .default('false')
+  .transform((value) => {
+    const trimmed = value.trim();
+    if (trimmed === '' || trimmed === 'false') return false;
+    if (trimmed === 'true') return true;
+    if (/^\d+$/.test(trimmed)) return Number(trimmed);
+    return trimmed;
+  });
+
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   PORT: z.coerce.number().int().positive().default(5000),
+  TRUST_PROXY: trustProxy,
   MONGODB_URI: z.string().default('mongodb://127.0.0.1:27017/multix'),
   CLIENT_ORIGIN: z.string().default('http://localhost:5173'),
   JWT_ACCESS_SECRET: z

@@ -11,8 +11,11 @@ import { streamReleaseDownload } from '../utils/releaseDownload.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import { AuthSession } from '../models/AuthSession.js';
+import { DesktopSession } from '../models/DesktopSession.js';
+import { OtpToken } from '../models/OtpToken.js';
 import { AuditLog } from '../models/AuditLog.js';
 import { loginUser, refreshSession, logoutSession } from '../services/authService.js';
+import { revokeAllSessions } from '../services/sessionService.js';
 import { adminStats } from '../services/statsService.js';
 import { generateInviteCode } from '../utils/ids.js';
 import { parsePagination, escapeRegex } from '../utils/pagination.js';
@@ -92,6 +95,9 @@ export async function updateUser(req, res) {
     user.failedLoginAttempts = 0;
   }
   await user.save();
+  if (req.body.locked === true) {
+    await revokeAllSessions(user._id);
+  }
   await audit(req, {
     action: 'admin.user_update',
     targetType: 'user',
@@ -112,6 +118,8 @@ export async function deleteUser(req, res) {
   await Promise.all([
     ConnectedAccount.deleteMany({ user: user._id }),
     AuthSession.deleteMany({ user: user._id }),
+    DesktopSession.deleteMany({ user: user._id }),
+    OtpToken.deleteMany({ email: user.email }),
     InviteCode.updateMany({ usedBy: user._id }, { $set: { usedBy: null } }),
     user.deleteOne(),
   ]);

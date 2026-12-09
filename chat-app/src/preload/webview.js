@@ -4,7 +4,7 @@
    and WhatsApp Web. Other platforms never receive this preload.
 
    The engine runs inside the webview preload (contextIsolation on,
-   sandbox off). It receives its config from WebviewHost via
+   sandbox on). It receives its config from WebviewHost via
    `ipcRenderer.on('translator:config')`, announces readiness with
    `sendToHost('translator:ready')`, translates incoming bubbles
    inline through a host-mediated IPC bridge, and intercepts outgoing
@@ -14,7 +14,7 @@
    never innerHTML.
 ============================================================= */
 
-import { contextBridge, ipcRenderer } from 'electron';
+import { ipcRenderer } from 'electron';
 
 const TRANSLATION_CLASS = 'multix-translation';
 const MAX_TEXT_LENGTH = 1500;
@@ -498,20 +498,16 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function hostMatches(host, domain) {
-  return host === domain || host.endsWith(`.${domain}`);
-}
-
-// Live translation is intentionally limited to Telegram Web (K/A) and
-// WhatsApp Web. Every other platform runs as a normal webview with no
+// Live translation is intentionally limited to the exact Telegram Web and
+// WhatsApp Web hosts. Every other platform runs as a normal webview with no
 // translator routing, observers or outgoing-editor hooks.
 const LIVE_TRANSLATION_PLATFORMS = new Set(['telegram', 'whatsapp']);
 
 function currentPlatform() {
   try {
     const host = String(location.hostname || '').toLowerCase();
-    if (hostMatches(host, 'web.telegram.org') || hostMatches(host, 'telegram.org')) return 'telegram';
-    if (hostMatches(host, 'web.whatsapp.com') || hostMatches(host, 'whatsapp.com')) return 'whatsapp';
+    if (host === 'web.telegram.org') return 'telegram';
+    if (host === 'web.whatsapp.com') return 'whatsapp';
   } catch { /* ignore */ }
   return '';
 }
@@ -3048,16 +3044,9 @@ if (isLiveTranslationPlatform(hostPlatformForBoot)) {
     }
   });
 
-  // Expose a tiny compatibility bridge for the page (and for any legacy
-  // injected code). The engine itself talks to the host via sendToHost.
-  contextBridge.exposeInMainWorld('electronAPI', {
-    translate: (payload) => ipcRenderer.invoke('translate:text', payload || {}),
-    translateText: (from, to, text) =>
-      ipcRenderer.invoke('translate:text', { text, targetLang: to, sourceLang: from }),
-    translateTextToEnglish: (text) =>
-      ipcRenderer.invoke('translate:text-to-english', { text }),
-  });
-
+  // No page-facing bridge is exposed. Translation requests stay inside this
+  // preload and are mediated by the host renderer via sendToHost, so remote
+  // page scripts cannot invoke translation IPC directly.
   log('preload loaded on ' + (() => { try { return location.href; } catch { return 'unknown'; } })());
 
   announceReady();

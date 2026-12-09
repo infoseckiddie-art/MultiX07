@@ -1,4 +1,5 @@
 import { AuthSession } from '../models/AuthSession.js';
+import { DesktopSession } from '../models/DesktopSession.js';
 import { notFound } from '../utils/AppError.js';
 
 export async function listSessions(userId, currentSessionId) {
@@ -28,9 +29,16 @@ export async function revokeSession(userId, sessionId) {
   return { id: session._id };
 }
 
+export async function revokeAllSessions(userId, keepSessionId = null) {
+  const authFilter = { user: userId, revokedAt: null };
+  if (keepSessionId) authFilter._id = { $ne: keepSessionId };
+  const revokedAt = new Date();
+  await Promise.all([
+    AuthSession.updateMany(authFilter, { $set: { revokedAt } }),
+    DesktopSession.updateMany({ user: userId, revokedAt: null }, { $set: { revokedAt } }),
+  ]);
+}
+
 export async function revokeAllOtherSessions(userId, currentSessionId) {
-  await AuthSession.updateMany(
-    { user: userId, _id: { $ne: currentSessionId }, revokedAt: null },
-    { $set: { revokedAt: new Date() } }
-  );
+  await revokeAllSessions(userId, currentSessionId);
 }

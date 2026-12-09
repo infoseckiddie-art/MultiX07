@@ -7,7 +7,7 @@ import {
   ensurePlan,
 } from '../services/authService.js';
 import { requestOtp, verifyOtp, signPurposeToken, verifyPurposeToken } from '../services/otpService.js';
-import { badRequest, conflict } from '../utils/AppError.js';
+import { badRequest } from '../utils/AppError.js';
 import { ok, created } from '../utils/response.js';
 import {
   ACCESS_COOKIE,
@@ -17,8 +17,8 @@ import {
 } from '../utils/tokens.js';
 import { audit } from '../utils/audit.js';
 import bcrypt from 'bcryptjs';
-import { AuthSession } from '../models/AuthSession.js';
 import { Plan } from '../models/Plan.js';
+import { revokeAllSessions } from '../services/sessionService.js';
 
 function publicUser(user) {
   return {
@@ -38,9 +38,13 @@ function publicUser(user) {
 export async function requestRegisterOtp(req, res) {
   const { email } = req.body;
   const exists = await User.exists({ email });
-  if (exists) throw conflict('An account with this email already exists');
-  const result = await requestOtp({ email, purpose: 'register', ip: req.ip });
-  return ok(res, { email, ...result });
+  if (!exists) {
+    await requestOtp({ email, purpose: 'register', ip: req.ip });
+  }
+  return ok(res, {
+    email,
+    message: 'If this email is available, a verification code has been sent.',
+  });
 }
 
 export async function verifyRegisterOtp(req, res) {
@@ -124,7 +128,7 @@ export async function resetPassword(req, res) {
   user.failedLoginAttempts = 0;
   user.lockedUntil = null;
   await user.save();
-  await AuthSession.updateMany({ user: user._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
+  await revokeAllSessions(user._id);
   await audit(req, { action: 'auth.password_reset', targetType: 'user', targetId: user._id });
   return ok(res, { message: 'Your password has been updated. Please sign in.' });
 }

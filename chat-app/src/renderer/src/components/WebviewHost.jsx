@@ -184,12 +184,11 @@ export default function WebviewHost({ activeAccountId, accounts, onAccountChange
     wv.id = `view_${accountId}`;
     wv.setAttribute('partition', account.partitionName);
     if (translatorPlatform && preloadUrl) wv.setAttribute('preload', preloadUrl);
-    // contextIsolation on + sandbox off lets dist/preload/webview.js require
-    // electron's ipcRenderer cleanly.
-    wv.setAttribute('webpreferences', 'contextIsolation=yes, sandbox=no');
+    // The main process forces sandbox=true + contextIsolation=true for every
+    // webview. Keep the attributes aligned; no allowpopups is set.
+    wv.setAttribute('webpreferences', 'contextIsolation=yes, sandbox=yes');
     wv.setAttribute('data-src', targetUrl);
     wv.setAttribute('useragent', webviewUserAgent());
-    wv.setAttribute('allowpopups', 'true');
     wv.className = 'hidden';
     wv.style.width = '100%';
     wv.style.height = '100%';

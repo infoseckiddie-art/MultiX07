@@ -14,11 +14,13 @@
 const { session, net } = require('electron');
 const { z } = require('zod');
 
+const PARTITION_NAME_RE = /^(persist:)?[A-Za-z0-9_.-]+$/;
+
 const SetModeBody = z.object({
   mode: z.enum(['system', 'tor', 'key', 'custom']),
   key: z.string().max(8192).optional(),
   uri: z.string().max(8192).optional(),
-}).passthrough();
+}).strict();
 
 const CustomProxyBody = z.object({
   protocol: z.enum(['socks5', 'http']).default('socks5'),
@@ -27,19 +29,23 @@ const CustomProxyBody = z.object({
   // Optional on purpose: omitted values preserve the saved credentials.
   username: z.string().max(256).optional(),
   password: z.string().max(512).optional(),
-});
+}).strict();
 
 const ScopeBody = z.object({
   scope: z.union([z.enum(['proxy-platforms', 'all']), z.boolean()]).optional(),
   routeAllPlatforms: z.boolean().optional(),
-});
+}).strict();
 
 const SaveKeyBody = z.object({
   name: z.string().trim().min(1).max(120),
   uri: z.string().trim().min(1).max(8192),
-});
+}).strict();
 
-function register(ipcMain, wrap, { torManager, networkManager, config, sessionStore }) {
+const PartitionBody = z.object({
+  partitionName: z.string().trim().min(1).max(120).regex(PARTITION_NAME_RE, 'Invalid partition name'),
+}).strict();
+
+function register(ipcMain, wrap, { torManager, networkManager, config, sessionStore, apiClient }) {
   const channels = [];
   const tor = networkManager ? networkManager.torManager : torManager;
 
@@ -50,8 +56,23 @@ function register(ipcMain, wrap, { torManager, networkManager, config, sessionSt
 
   /* ---------- backward-compatible Tor/proxy channels ---------- */
 
-  add('proxy:set-partition-proxy', async ({ partitionName } = {}) => {
-    if (!partitionName) return { success: false, error: 'partitionName required', code: 'BAD_REQUEST' };
+  add('proxy:set-partition-proxy', async (raw = {}) => {
+    const { partitionName } = PartitionBody.parse(raw);
+
+    // Only operate on partitions that belong to a known account.
+    let known = false;
+    if (apiClient) {
+      try {
+        const { accounts } = await apiClient.accounts();
+        known = accounts.some((account) => String(account.partitionName || '') === partitionName);
+      } catch {
+        known = false;
+      }
+    }
+    if (!known) {
+      return { success: false, error: 'Unknown account partition', code: 'BAD_REQUEST' };
+    }
+
     if (networkManager) await networkManager.applyToPartition(partitionName);
     else {
       const targetSession = session.fromPartition(partitionName);
@@ -156,7 +177,7 @@ function register(ipcMain, wrap, { torManager, networkManager, config, sessionSt
   /* ---------- key profiles (encrypted; raw keys never returned) ---------- */
 
   add('network:keys:parse', async (raw = {}) => {
-    const uri = z.object({ uri: z.string().min(1).max(8192) }).parse(raw).uri;
+    const uri = z.object({ uri: z.string().min(1).max(8192) }).strict().parse(raw).uri;
     const parsed = networkManager.parseKey(uri);
     if (!parsed.ok) return { success: false, error: parsed.error, code: 'INVALID_KEY' };
     const { password, uuid, ...safe } = parsed.value; // redact secrets in response
@@ -171,9 +192,9 @@ function register(ipcMain, wrap, { torManager, networkManager, config, sessionSt
     return { ...result };
   });
 
-  add('network:keys:delete', async (raw = {}) => networkManager.deleteKeyProfile(z.object({ id: z.string().min(1) }).parse(raw).id));
+  add('network:keys:delete', async (raw = {}) => networkManager.deleteKeyProfile(z.object({ id: z.string().min(1) }).strict().parse(raw).id));
 
-  add('network:keys:set-active', async (raw = {}) => networkManager.setActiveKey(z.object({ id: z.string().min(1) }).parse(raw).id));
+  add('network:keys:set-active', async (raw = {}) => networkManager.setActiveKey(z.object({ id: z.string().min(1) }).strict().parse(raw).id));
 
   return { channels };
 }

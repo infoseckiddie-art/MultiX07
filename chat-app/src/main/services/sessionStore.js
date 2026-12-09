@@ -2,10 +2,11 @@
    main/services/sessionStore.js
    Encrypted desktop JWT + cached user + persisted deviceId.
 
-   Tokens are encrypted with Electron safeStorage when available and kept in
-   electron-store under app.getPath('userData'). A persisted machine UUID is
-   used as the stable desktop device identity.
-============================================================= */
+   Sensitive values (tokens, user, license, secure prefs) are encrypted with
+   Electron safeStorage. If OS secure storage is unavailable, the values are
+   kept in memory for the current session only and never written to disk in
+   plaintext. A persisted machine UUID is used as the desktop device identity.
+============================================================ */
 
 const { safeStorage } = require('electron');
 const Store = require('electron-store');
@@ -18,6 +19,10 @@ const USER_KEY = 'multix.user';
 const DEVICE_KEY = 'multix.deviceId';
 const LICENSE_KEY = 'multix.license';
 const PREFS_PREFIX = 'pref:';
+
+// Fallback for the current process when safeStorage is unavailable. Nothing
+// in here is ever persisted, so secrets cannot end up in plaintext on disk.
+const memorySecure = new Map();
 
 let warnedNoEncryption = false;
 
@@ -32,99 +37,209 @@ function isEncryptionAvailable() {
 function warnNoEncryption() {
   if (warnedNoEncryption) return;
   warnedNoEncryption = true;
-  console.warn(
-    '[sessionStore] OS keyring encryption is unavailable; storing the desktop token without safeStorage encryption.'
+  console.error(
+    '[sessionStore] SECURITY WARNING: OS secure storage (safeStorage) is unavailable. '
+    + 'Sensitive desktop session data will NOT be written to disk; it is kept in memory '
+    + 'for this session only.'
   );
 }
 
+// Returns the encrypted base64 payload, '' for empty input, or null when
+// encryption is unavailable/failed (callers must never persist null).
 function encrypt(value) {
   if (!value) return '';
-  if (!isEncryptionAvailable()) {
-    warnNoEncryption();
-    return value;
-  }
+  if (!isEncryptionAvailable()) return null;
   try {
-    const buffer = safeStorage.encryptString(String(value));
-    return buffer.toString('base64');
+    return safeStorage.encryptString(String(value)).toString('base64');
   } catch (err) {
     console.error('[sessionStore] encrypt failed:', err && err.message);
-    return value;
+    return null;
   }
 }
 
+// Returns the decrypted string, '' for empty input, or null when the value
+// cannot be decrypted (including legacy plaintext and missing keyrings).
 function decrypt(value) {
   if (!value) return '';
-  if (!isEncryptionAvailable()) {
-    warnNoEncryption();
-    return value;
-  }
+  if (!isEncryptionAvailable()) return null;
   try {
-    const buffer = Buffer.from(String(value), 'base64');
-    return safeStorage.decryptString(buffer);
-  } catch (err) {
-    console.error('[sessionStore] decrypt failed:', err && err.message);
-    return value;
-  }
-}
-
-function getTokens() {
-  const raw = store.get(TOKENS_KEY);
-  if (!raw) return null;
-  try {
-    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    const accessToken = decrypt(parsed.accessToken || '');
-    if (!accessToken) return null;
-    return {
-      accessToken,
-      refreshToken: decrypt(parsed.refreshToken || ''),
-      expiresAt: parsed.expiresAt || null,
-    };
+    return safeStorage.decryptString(Buffer.from(String(value), 'base64'));
   } catch {
     return null;
   }
 }
 
+function looksLikeJwt(value) {
+  return typeof value === 'string' && value.split('.').length === 3 && value.length > 20;
+}
+
+function getTokens() {
+  if (memorySecure.has(TOKENS_KEY)) return memorySecure.get(TOKENS_KEY);
+  const raw = store.get(TOKENS_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    let accessToken = decrypt(parsed.accessToken || '');
+    let refreshToken = decrypt(parsed.refreshToken || '') || '';
+
+    // One-time migration of legacy plaintext tokens: re-store encrypted (or
+    // in memory only when encryption is unavailable).
+    if (!accessToken && looksLikeJwt(parsed.accessToken)) {
+      accessToken = parsed.accessToken;
+      refreshToken = looksLikeJwt(parsed.refreshToken) ? parsed.refreshToken : '';
+      const migrated = { accessToken, refreshToken, expiresAt: parsed.expiresAt || null };
+      setTokens(migrated);
+      return migrated;
+    }
+
+    if (!accessToken) {
+      store.delete(TOKENS_KEY);
+      return null;
+    }
+    return {
+      accessToken,
+      refreshToken,
+      expiresAt: parsed.expiresAt || null,
+    };
+  } catch {
+    store.delete(TOKENS_KEY);
+    return null;
+  }
+}
+
 function setTokens(tokens) {
-  store.set(TOKENS_KEY, {
-    accessToken: encrypt(tokens.accessToken || ''),
-    refreshToken: encrypt(tokens.refreshToken || ''),
+  const value = {
+    accessToken: tokens.accessToken || '',
+    refreshToken: tokens.refreshToken || '',
     expiresAt: tokens.expiresAt || null,
+  };
+
+  const accessToken = encrypt(value.accessToken);
+  const refreshToken = encrypt(value.refreshToken);
+  if (accessToken === null || refreshToken === null) {
+    warnNoEncryption();
+    memorySecure.set(TOKENS_KEY, value);
+    try { store.delete(TOKENS_KEY); } catch { /* ignore */ }
+    return;
+  }
+
+  memorySecure.delete(TOKENS_KEY);
+  store.set(TOKENS_KEY, {
+    accessToken,
+    refreshToken,
+    expiresAt: value.expiresAt,
   });
 }
 
 function clearTokens() {
+  memorySecure.delete(TOKENS_KEY);
   store.delete(TOKENS_KEY);
 }
 
+const USER_SENSITIVE_FIELDS = ['inviteCode', 'invite_code'];
+
+function sanitizeUser(user) {
+  if (!user || typeof user !== 'object' || Array.isArray(user)) return null;
+  const copy = { ...user };
+  for (const field of USER_SENSITIVE_FIELDS) delete copy[field];
+  return copy;
+}
+
 function getUser() {
-  return store.get(USER_KEY) || null;
+  if (memorySecure.has(USER_KEY)) return memorySecure.get(USER_KEY);
+  const raw = store.get(USER_KEY);
+  if (!raw) return null;
+
+  // Migrate legacy plaintext user objects, stripping sensitive fields.
+  if (typeof raw === 'object') {
+    const sanitized = sanitizeUser(raw);
+    if (!sanitized) {
+      store.delete(USER_KEY);
+      return null;
+    }
+    setUser(sanitized);
+    return sanitized;
+  }
+
+  const decrypted = decrypt(raw);
+  if (!decrypted) {
+    store.delete(USER_KEY);
+    return null;
+  }
+  try {
+    return sanitizeUser(JSON.parse(decrypted));
+  } catch {
+    store.delete(USER_KEY);
+    return null;
+  }
 }
 
 function setUser(user) {
-  if (!user) {
-    store.delete(USER_KEY);
+  const sanitized = sanitizeUser(user);
+  if (!sanitized) {
+    clearUser();
     return;
   }
-  store.set(USER_KEY, user);
+
+  const encrypted = encrypt(JSON.stringify(sanitized));
+  if (encrypted === null) {
+    warnNoEncryption();
+    memorySecure.set(USER_KEY, sanitized);
+    try { store.delete(USER_KEY); } catch { /* ignore */ }
+    return;
+  }
+
+  memorySecure.delete(USER_KEY);
+  store.set(USER_KEY, encrypted);
 }
 
 function clearUser() {
+  memorySecure.delete(USER_KEY);
   store.delete(USER_KEY);
 }
 
 function getLicense() {
-  return store.get(LICENSE_KEY) || null;
+  if (memorySecure.has(LICENSE_KEY)) return memorySecure.get(LICENSE_KEY);
+  const raw = store.get(LICENSE_KEY);
+  if (!raw) return null;
+
+  // Migrate legacy plaintext license objects.
+  if (typeof raw === 'object') {
+    setLicense(raw);
+    return raw;
+  }
+
+  const decrypted = decrypt(raw);
+  if (!decrypted) {
+    store.delete(LICENSE_KEY);
+    return null;
+  }
+  try {
+    return JSON.parse(decrypted);
+  } catch {
+    store.delete(LICENSE_KEY);
+    return null;
+  }
 }
 
 function setLicense(license) {
   if (!license) {
-    store.delete(LICENSE_KEY);
+    clearLicense();
     return;
   }
-  store.set(LICENSE_KEY, license);
+  const encrypted = encrypt(JSON.stringify(license));
+  if (encrypted === null) {
+    warnNoEncryption();
+    memorySecure.set(LICENSE_KEY, license);
+    try { store.delete(LICENSE_KEY); } catch { /* ignore */ }
+    return;
+  }
+  memorySecure.delete(LICENSE_KEY);
+  store.set(LICENSE_KEY, encrypted);
 }
 
 function clearLicense() {
+  memorySecure.delete(LICENSE_KEY);
   store.delete(LICENSE_KEY);
 }
 
@@ -160,10 +275,24 @@ function deletePref(key) {
 /* ---- encrypted (safeStorage) prefs for secrets like key profiles ---- */
 
 function getSecurePref(key, fallback) {
-  const raw = store.get(`${PREFS_PREFIX}${key}`);
+  const storeKey = `${PREFS_PREFIX}${key}`;
+  if (memorySecure.has(storeKey)) return memorySecure.get(storeKey);
+  const raw = store.get(storeKey);
   if (raw == null || raw === '') return fallback;
   const decrypted = decrypt(raw);
-  if (!decrypted) return fallback;
+  if (!decrypted) {
+    // Legacy plaintext JSON from older builds: migrate it without ever
+    // leaving it on disk in plaintext.
+    if (typeof raw === 'string') {
+      try {
+        const parsed = JSON.parse(raw);
+        setSecurePref(key, parsed);
+        return parsed;
+      } catch { /* not legacy JSON */ }
+    }
+    store.delete(storeKey);
+    return fallback;
+  }
   try {
     return JSON.parse(decrypted);
   } catch {
@@ -172,16 +301,27 @@ function getSecurePref(key, fallback) {
 }
 
 function setSecurePref(key, value) {
-  const json = JSON.stringify(value);
-  store.set(`${PREFS_PREFIX}${key}`, encrypt(json));
+  const storeKey = `${PREFS_PREFIX}${key}`;
+  const encrypted = encrypt(JSON.stringify(value));
+  if (encrypted === null) {
+    warnNoEncryption();
+    memorySecure.set(storeKey, value);
+    try { store.delete(storeKey); } catch { /* ignore */ }
+    return;
+  }
+  memorySecure.delete(storeKey);
+  store.set(storeKey, encrypted);
 }
 
 function deleteSecurePref(key) {
-  store.delete(`${PREFS_PREFIX}${key}`);
+  const storeKey = `${PREFS_PREFIX}${key}`;
+  memorySecure.delete(storeKey);
+  store.delete(storeKey);
 }
 
 module.exports = {
   isEncryptionAvailable,
+  sanitizeUser,
   getTokens,
   setTokens,
   clearTokens,

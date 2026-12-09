@@ -3,13 +3,47 @@
    MultiX desktop configuration (single source of truth).
 ============================================================= */
 
+const { app } = require('electron');
+
 const APP_VERSION = '2.0.0';
+
+function isLocalhostHost(hostname) {
+  const host = String(hostname || '').toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+}
+
+// Packaged builds must talk to the backend over HTTPS. Plain HTTP is only
+// tolerated for local development against localhost.
+function requireSecureBaseUrl(value, name) {
+  const raw = String(value || '').trim();
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error(`${name} must be a valid URL`);
+  }
+  if (url.protocol === 'https:') return raw.replace(/\/+$/, '');
+  if (url.protocol === 'http:' && !app.isPackaged && isLocalhostHost(url.hostname)) {
+    return raw.replace(/\/+$/, '');
+  }
+  throw new Error(
+    `${name} must use https://${app.isPackaged ? '' : ' (http://localhost is allowed only in development)'}`
+  );
+}
 
 // Base URLs. The MultiX web backend exposes /api/v1, including the
 // desktop invitation-code endpoints. Override via env when proxying.
-const API_BASE_URL = process.env.MULTIX_API_URL || 'http://localhost:5000/api/v1';
-const ADS_BASE_URL = process.env.MULTIX_ADS_URL || API_BASE_URL;
-const UPDATE_BASE_URL = process.env.MULTIX_UPDATE_URL || API_BASE_URL;
+const DEFAULT_API_BASE_URL = 'http://localhost:5000/api/v1';
+const API_BASE_URL = requireSecureBaseUrl(
+  process.env.MULTIX_API_URL || DEFAULT_API_BASE_URL,
+  'MULTIX_API_URL'
+);
+const ADS_BASE_URL = process.env.MULTIX_ADS_URL
+  ? requireSecureBaseUrl(process.env.MULTIX_ADS_URL, 'MULTIX_ADS_URL')
+  : API_BASE_URL;
+const UPDATE_BASE_URL = process.env.MULTIX_UPDATE_URL
+  ? requireSecureBaseUrl(process.env.MULTIX_UPDATE_URL, 'MULTIX_UPDATE_URL')
+  : API_BASE_URL;
 
 // Endpoints (relative to each base).
 const ENDPOINTS = {

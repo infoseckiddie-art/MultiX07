@@ -1,4 +1,5 @@
 const FORBIDDEN_KEY = /^\$|\./;
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function clean(value, seen = new WeakSet()) {
   if (value === null || typeof value !== 'object') return value;
@@ -11,7 +12,7 @@ function clean(value, seen = new WeakSet()) {
 
   const out = {};
   for (const [key, item] of Object.entries(value)) {
-    if (FORBIDDEN_KEY.test(key)) continue;
+    if (FORBIDDEN_KEY.test(key) || FORBIDDEN_KEYS.has(key)) continue;
     out[key] = clean(item, seen);
   }
   return out;

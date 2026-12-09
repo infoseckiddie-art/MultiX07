@@ -113,6 +113,9 @@ export async function refreshSession({ token, req, requireAdmin = false }) {
 
   const user = await User.findById(payload.sub);
   if (!user) throw unauthorized('Account no longer exists');
+  if (user.lockedUntil && user.lockedUntil.getTime() > Date.now()) {
+    throw forbidden('This account is temporarily locked. Please try again later.');
+  }
   if (requireAdmin && user.role !== 'admin') throw forbidden('Admin access required');
   await ensurePlan(user);
 

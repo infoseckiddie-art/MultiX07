@@ -18,6 +18,9 @@ export async function requireAuth(req, _res, next) {
 
     const user = await User.findById(payload.sub);
     if (!user) throw unauthorized('Account no longer exists');
+    if (user.lockedUntil && user.lockedUntil.getTime() > Date.now()) {
+      throw forbidden('This account is temporarily locked. Please try again later.');
+    }
 
     session.lastActiveAt = new Date();
     await session.save();

@@ -65,10 +65,7 @@ export function DashboardLayout() {
                 end={item.end}
                 onClick={() => setOpen(false)}
                 className={({ isActive }) =>
-                  cn(
-                     'flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-muted transition-all duration-300 ease-smooth hover:bg-surface hover:text-ink',
-                     isActive && 'bg-accent text-white shadow-brand dark:text-slate-950'
-                  )
+                  cn('sidebar-link', isActive && 'sidebar-link-active')
                 }
               >
                 <Icon className="h-4 w-4" />
@@ -79,7 +76,7 @@ export function DashboardLayout() {
           {user?.role === 'admin' ? (
             <Link
               to="/portal"
-              className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-muted transition hover:bg-elevated hover:text-ink"
+              className="sidebar-link"
             >
               <ShieldCheck className="h-4 w-4" /> Admin portal
             </Link>

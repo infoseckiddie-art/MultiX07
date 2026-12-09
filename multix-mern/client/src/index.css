@@ -200,11 +200,19 @@
   }
 
   .nav-link {
-    @apply rounded-lg px-3 py-2 text-sm font-medium text-muted transition-all duration-300 ease-smooth hover:bg-surface-hover hover:text-ink;
+    @apply rounded-lg px-3 py-2 text-sm font-medium text-muted transition-all duration-300 ease-smooth hover:bg-surface-hover hover:text-ink dark:hover:text-white;
   }
 
   .nav-link-active {
-    @apply bg-accent-soft text-accent-strong dark:text-accent;
+    @apply bg-accent-soft text-accent-strong hover:bg-accent-soft hover:text-accent-strong dark:text-accent dark:hover:bg-accent-soft dark:hover:text-accent;
+  }
+
+  .sidebar-link {
+    @apply flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-muted transition-all duration-300 ease-smooth hover:bg-surface-hover hover:text-ink dark:hover:bg-surface-hover dark:hover:text-white;
+  }
+
+  .sidebar-link-active {
+    @apply bg-accent text-white shadow-brand hover:bg-accent hover:text-white hover:brightness-110 dark:text-slate-950 dark:hover:bg-accent dark:hover:text-slate-950;
   }
 
   .prose-mx h1 {

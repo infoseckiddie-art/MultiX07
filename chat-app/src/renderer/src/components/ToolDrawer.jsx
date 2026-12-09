@@ -127,7 +127,6 @@ export default function ToolDrawer({ isOpen, onClose }) {
             ref={(element) => { webviewRefs.current[tool.id] = element; }}
             id={`${tool.id}-webview`}
             partition={tool.partition}
-            allowpopups="true"
             useragent={webviewUserAgent()}
             src={loaded.has(tool.id) ? tool.src : 'about:blank'}
             style={{ width: '100%', height: '100%', display: activeService === tool.id ? 'flex' : 'none', border: 'none' }}

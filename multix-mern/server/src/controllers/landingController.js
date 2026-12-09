@@ -205,7 +205,8 @@ export async function updateSectionOrder(req, res) {
   if (Array.isArray(req.body.sectionOrder)) doc.sectionOrder = req.body.sectionOrder;
   if (req.body.visibility && typeof req.body.visibility === 'object') {
     for (const [k, v] of Object.entries(req.body.visibility)) {
-      const field = SECTION_FIELD[k] || k;
+      const field = SECTION_FIELD[k];
+      if (!field) continue;
       if (doc[field]) doc[field].visible = !!v;
     }
   }
