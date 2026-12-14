@@ -47,7 +47,9 @@ export const createDesktopAccountBodySchema = z.preprocess(
     .object({
       platform: z.string().trim().max(40).optional().default(''),
       accountName: z.string().trim().min(1, 'Account name is required').max(120),
-      partitionName: z.string().trim().min(1, 'Partition name is required').max(120),
+      // Accepted for backwards compatibility only. The controller generates
+      // the partition server-side from the authenticated user.
+      partitionName: z.string().trim().max(120).optional(),
       platformUrl: urlField,
     })
     .strict()

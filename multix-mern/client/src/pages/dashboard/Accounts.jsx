@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ExternalLink, Layers, Pencil, Plus, Trash2 } from 'lucide-react';
+import { ExternalLink, Layers, Plus, Trash2 } from 'lucide-react';
 import { userApi } from '../../api/user.js';
 import { getErrorMessage } from '../../api/client.js';
 import { useToast } from '../../context/ToastContext.jsx';
@@ -31,13 +31,13 @@ function platformIconFor(url = '') {
   return null;
 }
 
-const emptyForm = { accountName: '', partitionName: '', platformUrl: '' };
+const emptyForm = { accountName: '', platformUrl: '' };
+const PARTITION_MASK = '••••••••••••••••';
 
 export function Accounts() {
   const toast = useToast();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
-  const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(emptyForm);
   const [confirm, setConfirm] = useState(null);
   const [formError, setFormError] = useState('');
@@ -50,13 +50,11 @@ export function Accounts() {
   const meta = data?.meta;
 
   const save = useMutation({
-    mutationFn: (payload) =>
-      editing ? userApi.updateAccount(editing._id, payload) : userApi.createAccount(payload),
+    mutationFn: (payload) => userApi.createAccount(payload),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['accounts'] });
-      toast.success(editing ? 'Account updated' : 'Account added');
+      toast.success('Account added');
       setOpen(false);
-      setEditing(null);
       setForm(emptyForm);
     },
     onError: (error) => setFormError(getErrorMessage(error, 'Could not save the account')),
@@ -73,19 +71,7 @@ export function Accounts() {
   });
 
   const openCreate = () => {
-    setEditing(null);
     setForm(emptyForm);
-    setFormError('');
-    setOpen(true);
-  };
-
-  const openEdit = (account) => {
-    setEditing(account);
-    setForm({
-      accountName: account.accountName,
-      partitionName: account.partitionName,
-      platformUrl: account.platformUrl || '',
-    });
     setFormError('');
     setOpen(true);
   };
@@ -93,13 +79,12 @@ export function Accounts() {
   const submit = (event) => {
     event.preventDefault();
     setFormError('');
-    if (!form.accountName.trim() || !form.partitionName.trim()) {
-      setFormError('Account name and partition name are required');
+    if (!form.accountName.trim()) {
+      setFormError('Account name is required');
       return;
     }
     save.mutate({
       accountName: form.accountName.trim(),
-      partitionName: form.partitionName.trim(),
       platformUrl: form.platformUrl.trim(),
     });
   };
@@ -170,7 +155,9 @@ export function Accounts() {
                   })()}
                   <div className="min-w-0">
                     <h2 className="truncate text-base font-semibold text-ink">{account.accountName}</h2>
-                    <p className="mt-0.5 truncate text-sm text-muted">{account.partitionName}</p>
+                    <p className="mt-0.5 truncate text-sm text-muted">
+                      Session Partition: {PARTITION_MASK}
+                    </p>
                   </div>
                 </div>
                 <Badge tone="accent">Active</Badge>
@@ -187,9 +174,6 @@ export function Accounts() {
               ) : null}
               <p className="mt-3 text-xs text-muted">Added {formatDate(account.createdAt)}</p>
               <div className="mt-4 flex gap-2">
-                <Button variant="outline" size="sm" onClick={() => openEdit(account)}>
-                  <Pencil className="h-3.5 w-3.5" /> Edit
-                </Button>
                 <Button variant="ghost" size="sm" onClick={() => setConfirm(account)}>
                   <Trash2 className="h-3.5 w-3.5" /> Remove
                 </Button>
@@ -202,7 +186,7 @@ export function Accounts() {
       <Modal
         open={open}
         onClose={() => setOpen(false)}
-        title={editing ? 'Edit account' : 'Add account'}
+        title="Add account"
         description="This metadata is stored in your account so your workspaces stay organised."
         footer={
           <>
@@ -210,7 +194,7 @@ export function Accounts() {
               Cancel
             </Button>
             <Button type="submit" form="account-form" loading={save.isPending}>
-              {editing ? 'Save changes' : 'Add account'}
+              Add account
             </Button>
           </>
         }
@@ -221,12 +205,6 @@ export function Accounts() {
             placeholder="e.g. Support team"
             value={form.accountName}
             onChange={(event) => setForm({ ...form, accountName: event.target.value })}
-          />
-          <Input
-            label="Partition name"
-            placeholder="e.g. partition-01"
-            value={form.partitionName}
-            onChange={(event) => setForm({ ...form, partitionName: event.target.value })}
           />
           <Input
             label="Platform URL (optional)"

@@ -48,6 +48,7 @@ const howItWorksStepSchema = new mongoose.Schema(
       default: 'indigo',
     },
     visible: { type: Boolean, default: true },
+    sortOrder: { type: Number, default: 0 },
   },
   { _id: true }
 );

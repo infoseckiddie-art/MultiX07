@@ -7,7 +7,12 @@ const safeUrl = z
   .refine((v) => v === '' || v.startsWith('/') || /^https:\/\//i.test(v), 'Invalid link')
   .refine((v) => !/^javascript:/i.test(v) && !/^data:/i.test(v), 'Unsafe link');
 
-const iconKey = z.string().trim().min(1).max(60);
+const iconKey = z
+  .string()
+  .trim()
+  .min(1)
+  .max(60)
+  .regex(/^[a-z0-9-]+$/, 'Invalid icon key');
 const accentToken = z.enum(['indigo', 'sky', 'emerald', 'violet', 'amber', 'rose']);
 const hexColor = z.string().trim().regex(/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/, 'Invalid color');
 
@@ -37,7 +42,7 @@ const objectId = z.string().regex(/^[a-f\d]{24}$/i, 'Invalid identifier');
 export const sectionOrderSchema = z
   .object({
     sectionOrder: z.array(z.string().trim().min(1).max(60)).min(1).max(20),
-    visibility: z.record(z.boolean()).optional(),
+    visibility: z.record(sectionKeys, z.boolean()).optional(),
   })
   .strict();
 

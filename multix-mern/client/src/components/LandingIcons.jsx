@@ -12,34 +12,18 @@ import {
   Chrome,
   CircleDollarSign,
   ArrowRight,
-  Slack,
-  Linkedin,
   Download,
   KeyRound,
   User,
 } from 'lucide-react';
 import {
-  TelegramIcon,
-  WhatsAppIcon,
-  GmailIcon,
-  FacebookIcon,
-  InstagramIcon,
-  TikTokIcon,
-  DiscordIcon,
-  XIcon,
+  platformIconMap,
+  platformIcons,
+  iconCategories,
+  getPlatformIcon,
+  getPlatformIconMeta,
+  GlobeIcon,
 } from './BrandIcons.jsx';
-
-const brandMap = {
-  telegram: TelegramIcon,
-  whatsapp: WhatsAppIcon,
-  gmail: GmailIcon,
-  facebook: FacebookIcon,
-  instagram: InstagramIcon,
-  tiktok: TikTokIcon,
-  discord: DiscordIcon,
-  x: XIcon,
-  twitter: XIcon,
-};
 
 const lucideMap = {
   layers: Layers,
@@ -55,19 +39,24 @@ const lucideMap = {
   chrome: Chrome,
   'circle-dollar-sign': CircleDollarSign,
   'arrow-right': ArrowRight,
-  slack: Slack,
-  linkedin: Linkedin,
   download: Download,
   key: KeyRound,
   user: User,
 };
 
 export function getLandingIcon(key) {
-  if (!key) return Sparkles;
+  if (!key) return GlobeIcon;
   const k = String(key).toLowerCase();
-  if (brandMap[k]) return brandMap[k];
+  if (platformIconMap[k]) return platformIconMap[k];
   if (lucideMap[k]) return lucideMap[k];
-  return Sparkles;
+  return GlobeIcon;
 }
 
-export { brandMap, lucideMap };
+export {
+  platformIconMap as brandMap,
+  platformIcons,
+  iconCategories,
+  getPlatformIcon,
+  getPlatformIconMeta,
+  lucideMap,
+};

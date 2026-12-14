@@ -8,7 +8,7 @@
 ============================================================= */
 
 const { z } = require('zod');
-const { app } = require('electron');
+const { isSecureOrLoopbackUrl } = require('../urlSecurity');
 
 const UserSchema = z
   .object({
@@ -61,25 +61,49 @@ function normalizeAds(value) {
   return [];
 }
 
-function normalizeUpdate(value, platform) {
+function resolveAbsoluteUrl(value, baseUrl) {
+  const raw = String(value || '').trim();
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.href;
+  } catch {
+    // Relative path, resolve against the configured API base below.
+  }
+  try {
+    return new URL(raw, baseUrl).href;
+  } catch {
+    return raw;
+  }
+}
+
+function normalizeUpdate(value, platform, baseUrl = '') {
   const data = value && value.data ? value.data : value;
-  if (!data) return { updateAvailable: false, platform };
+  if (!data) return { updateAvailable: false, hasUpdate: false, platform };
+  const hasUpdate = Boolean(data.hasUpdate ?? data.updateAvailable);
   return {
     platform,
     latestVersion: data.latestVersion || data.version || null,
     currentVersion: data.currentVersion || null,
-    updateAvailable: Boolean(data.updateAvailable),
+    hasUpdate,
+    updateAvailable: hasUpdate,
+    releaseId: data.releaseId || data._id || null,
+    releaseNotes: data.releaseNotes || data.changelog || null,
     isMandatory: Boolean(data.isMandatory),
-    downloadUrl: data.downloadUrl || null,
+    downloadUrl: resolveAbsoluteUrl(data.downloadUrl, baseUrl),
+    downloadFileName: data.downloadFileName || null,
+    fileSize: data.fileSize || 0,
     changelog: data.releaseNotes || data.changelog || null,
-    releasedAt: data.releasedAt || null,
+    releasedAt: data.publishedAt || data.releasedAt || null,
+    publishedAt: data.publishedAt || data.releasedAt || null,
     sha256: data.sha256 || data.sha256Checksum || null,
   };
 }
 
 class ApiClient {
-  constructor({ baseUrl, sessionStore }) {
+  constructor({ baseUrl, updateBaseUrl, sessionStore }) {
     this.baseUrl = String(baseUrl || '').replace(/\/$/, '');
+    this.updateBaseUrl = String(updateBaseUrl || baseUrl || '').replace(/\/$/, '');
     this.sessionStore = sessionStore;
   }
 
@@ -98,21 +122,16 @@ class ApiClient {
       url = `${this.baseUrl}${input}`;
     }
 
-    // Never send a Bearer token over plaintext (except localhost in dev) and
-    // never follow redirects that could carry the Authorization header to a
-    // different origin.
+    // Never send a Bearer token over plaintext, except to loopback hosts so a
+    // locally built app can talk to a local backend. Non-loopback HTTP is
+    // always rejected, and redirects are never followed.
     let parsedUrl;
     try {
       parsedUrl = new URL(url);
     } catch {
       throw new ApiClientError('Invalid API URL', 0, 'INVALID_URL');
     }
-    const localDev = !app.isPackaged
-      && (parsedUrl.hostname === 'localhost'
-        || parsedUrl.hostname === '127.0.0.1'
-        || parsedUrl.hostname === '::1'
-        || parsedUrl.hostname === '[::1]');
-    if (parsedUrl.protocol !== 'https:' && !localDev) {
+    if (!isSecureOrLoopbackUrl(parsedUrl.href)) {
       throw new ApiClientError('API requests must use HTTPS', 0, 'INSECURE_TRANSPORT');
     }
 
@@ -239,13 +258,14 @@ class ApiClient {
   }
 
   async updates({ platform, currentVersion }) {
+    const base = this.updateBaseUrl || this.baseUrl;
     try {
       const data = await this.request(
-        `/releases/check?platform=${encodeURIComponent(platform)}&currentVersion=${encodeURIComponent(
+        `${base}/releases/check?platform=${encodeURIComponent(platform)}&currentVersion=${encodeURIComponent(
           currentVersion || ''
         )}`
       );
-      return normalizeUpdate(data, platform);
+      return normalizeUpdate(data, platform, base);
     } catch (err) {
       const message = err && err.message ? String(err.message) : '';
       if (

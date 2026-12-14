@@ -209,7 +209,7 @@ export function Overview() {
                 <li key={account._id} className="flex items-center justify-between gap-3 py-3">
                   <div className="min-w-0">
                     <p className="truncate text-sm font-medium text-ink">{account.accountName}</p>
-                    <p className="truncate text-xs text-muted">{account.partitionName}</p>
+                    <p className="truncate text-xs text-muted">Session Partition: ••••••••••••••••</p>
                   </div>
                   <Badge>{account.platformUrl ? 'Linked' : 'Local'}</Badge>
                 </li>

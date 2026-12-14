@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import { defaultOsForPlatform } from '../utils/releaseStorage.js';
 
-const semverRegex = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const semverRegex = /^[vV]?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
 const releaseSchema = new mongoose.Schema(
   {

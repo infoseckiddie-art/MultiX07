@@ -3,7 +3,7 @@
    Application shell. View-based routing via Zustand ui store.
 ============================================================= */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuthStore } from '@renderer/store/useAuthStore';
 import { useAccountsStore } from '@renderer/store/useAccountsStore';
 import { useUiStore } from '@renderer/store/useUiStore';
@@ -22,6 +22,9 @@ import ToolDrawer from './components/ToolDrawer';
 import UpdateBanner from './components/UpdateBanner';
 import Modals from './components/Modals';
 import Spinner from '@renderer/components/ui/Spinner';
+
+const UPDATE_CHECK_INTERVAL_MS = 60 * 1000;
+const UPDATE_FOCUS_DEBOUNCE_MS = 30 * 1000;
 
 export default function App() {
   const { activated, user, checkStatus, startPolling, stopPolling, logout } = useAuthStore();
@@ -43,11 +46,14 @@ export default function App() {
     setModal,
     subPanelCollapsed,
     translatorDefaults,
-    updateBanner,
-    dismissUpdateBanner,
   } = useUiStore();
 
+  const updateBanner = useSystemStore((state) => state.updateBanner);
+  const dismissUpdateBanner = useSystemStore((state) => state.dismissUpdateBanner);
+  const checkForUpdates = useSystemStore((state) => state.checkForUpdates);
+
   const [mounted, setMounted] = useState(false);
+  const lastFocusCheckRef = useRef(0);
 
   const viewAccounts = useMemo(
     () => (PLATFORM_IDS.includes(view) ? accounts.filter((account) => account.platform === view) : []),
@@ -84,6 +90,33 @@ export default function App() {
       clearAccounts();
     }
   }, [activated]);
+
+  // Check once on startup and then poll lightly while the app stays open so
+  // newly published admin releases appear without a restart.
+  useEffect(() => {
+    void checkForUpdates();
+    const timer = setInterval(() => {
+      void checkForUpdates();
+    }, UPDATE_CHECK_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [checkForUpdates]);
+
+  // Re-check immediately after login/activation.
+  useEffect(() => {
+    if (activated) void checkForUpdates();
+  }, [activated, checkForUpdates]);
+
+  // Re-check when the window regains focus, capped to once every 30 seconds.
+  useEffect(() => {
+    const onFocus = () => {
+      const now = Date.now();
+      if (now - lastFocusCheckRef.current < UPDATE_FOCUS_DEBOUNCE_MS) return;
+      lastFocusCheckRef.current = now;
+      void checkForUpdates();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [checkForUpdates]);
 
   useEffect(() => {
     syncResolvedTheme();

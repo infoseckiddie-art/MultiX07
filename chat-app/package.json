@@ -14,7 +14,8 @@
     "start": "electron-vite dev",
     "lint": "npx eslint src main preload 2>/dev/null || echo \"eslint not configured\"",
     "postinstall": "electron-builder install-app-deps",
-    "dist:deb": "npm run build && electron-builder --linux deb"
+    "dist:deb": "npm run build && electron-builder --linux deb",
+    "dist:deb:local": "MAIN_VITE_API_URL=http://localhost:5000/api/v1 npm run build && electron-builder --linux deb"
   },
   "keywords": [],
   "author": "MultiX <support@multix.app>",

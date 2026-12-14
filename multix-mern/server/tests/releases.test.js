@@ -312,6 +312,145 @@ describe('releases', () => {
     expect(res.body.data.updateAvailable).toBe(true);
   });
 
+  it('update check returns desktop fields and forbids caching', async () => {
+    const token = await login();
+    await request(app)
+      .post(`${prefix}/releases`)
+      .set('Authorization', `Bearer ${token}`)
+      .field('version', '2.0.1')
+      .field('installerType', 'msi')
+      .field('status', 'published')
+      .field('setAsLatest', 'true')
+      .field('releaseNotes', JSON.stringify(['Fix one', 'Fix two']))
+      .attach('installer', msiBuffer(), 'desktop.msi');
+
+    const res = await request(app).get(
+      '/api/v1/releases/check?platform=win32&currentVersion=2.0.0'
+    );
+    expect(res.status).toBe(200);
+    expect(res.body.data.hasUpdate).toBe(true);
+    expect(res.body.data.updateAvailable).toBe(true);
+    expect(res.body.data.latestVersion).toBe('2.0.1');
+    expect(res.body.data.releaseId).toBeTruthy();
+    expect(res.body.data.releaseNotes).toContain('Fix one');
+    expect(res.body.data.releaseNotes).toContain('Fix two');
+    expect(res.body.data.downloadUrl).toBeTruthy();
+    expect(res.body.data.publishedAt).toBeTruthy();
+    expect(res.headers['cache-control']).toContain('no-store');
+
+    const equal = await request(app).get(
+      '/api/v1/releases/check?platform=win32&currentVersion=2.0.1'
+    );
+    expect(equal.body.data.hasUpdate).toBe(false);
+
+    const desktop = await request(app).get(
+      '/api/v1/desktop/update-check?platform=win32&currentVersion=2.0.0'
+    );
+    expect(desktop.status).toBe(200);
+    expect(desktop.body.data.hasUpdate).toBe(true);
+    expect(desktop.headers['cache-control']).toContain('no-store');
+  });
+
+  it('desktop update check maps darwin and linux platform aliases', async () => {
+    const token = await login();
+    const headers = { Authorization: `Bearer ${token}` };
+
+    await request(app)
+      .post(`${prefix}/releases`)
+      .set(headers)
+      .field('version', '2.0.0')
+      .field('platform', 'macos')
+      .field('installerType', 'dmg')
+      .field('status', 'published')
+      .field('setAsLatest', 'true')
+      .attach('installer', dmgBuffer(), 'multix.dmg');
+    await request(app)
+      .post(`${prefix}/releases`)
+      .set(headers)
+      .field('version', '2.0.0')
+      .field('platform', 'linux')
+      .field('installerType', 'deb')
+      .field('status', 'published')
+      .field('setAsLatest', 'true')
+      .attach('installer', debBuffer(), 'multix.deb');
+
+    const mac = await request(app).get(
+      '/api/v1/desktop/releases/check?platform=darwin&currentVersion=1.0.0'
+    );
+    expect(mac.status).toBe(200);
+    expect(mac.body.data.hasUpdate).toBe(true);
+    expect(mac.body.data.latestVersion).toBe('2.0.0');
+
+    const linux = await request(app).get(
+      '/api/v1/desktop/releases/check?platform=linux&currentVersion=1.0.0'
+    );
+    expect(linux.status).toBe(200);
+    expect(linux.body.data.hasUpdate).toBe(true);
+    expect(linux.body.data.latestVersion).toBe('2.0.0');
+  });
+
+  it('update check normalizes a leading v in current and release versions', async () => {
+    const token = await login();
+    const create = await request(app)
+      .post(`${prefix}/releases`)
+      .set('Authorization', `Bearer ${token}`)
+      .field('version', 'v3.0.1')
+      .field('installerType', 'msi')
+      .field('status', 'published')
+      .field('setAsLatest', 'true')
+      .attach('installer', msiBuffer(), 'v-prefix.msi');
+    expect(create.status).toBe(201);
+    expect(create.body.data.version).toBe('3.0.1');
+
+    const res = await request(app).get(
+      '/api/v1/releases/check?platform=windows&currentVersion=v3.0.0'
+    );
+    expect(res.status).toBe(200);
+    expect(res.body.data.updateAvailable).toBe(true);
+    expect(res.body.data.latestVersion).toBe('3.0.1');
+  });
+
+  it('publishing a draft promotes it for desktop update checks', async () => {
+    const token = await login();
+    const headers = { Authorization: `Bearer ${token}` };
+
+    const first = await request(app)
+      .post(`${prefix}/releases`)
+      .set(headers)
+      .field('version', '1.0.0')
+      .field('installerType', 'msi')
+      .field('status', 'published')
+      .field('setAsLatest', 'true')
+      .attach('installer', msiBuffer(), 'first.msi');
+    expect(first.status).toBe(201);
+
+    const draft = await request(app)
+      .post(`${prefix}/releases`)
+      .set(headers)
+      .field('version', '1.1.0')
+      .field('installerType', 'msi')
+      .field('status', 'draft')
+      .attach('installer', msiBuffer(), 'draft.msi');
+    expect(draft.status).toBe(201);
+
+    const before = await request(app).get(
+      '/api/v1/releases/check?platform=windows&currentVersion=1.0.0'
+    );
+    expect(before.body.data.updateAvailable).toBe(false);
+
+    const publish = await request(app)
+      .patch(`${prefix}/releases/${draft.body.data._id}`)
+      .set(headers)
+      .send({ status: 'published' });
+    expect(publish.status).toBe(200);
+
+    const after = await request(app).get(
+      '/api/v1/releases/check?platform=windows&currentVersion=1.0.0'
+    );
+    expect(after.body.data.updateAvailable).toBe(true);
+    expect(after.body.data.latestVersion).toBe('1.1.0');
+  });
+
   it('deletes local release and file', async () => {
     const token = await login();
     const create = await request(app).post(`${prefix}/releases`).set('Authorization', `Bearer ${token}`).field('version', '4.0.0').field('installerType', 'msi').field('status', 'draft').attach('installer', msiBuffer(), 'd.msi');

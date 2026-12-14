@@ -4,7 +4,7 @@
    webview security policy, and IPC registration.
 ============================================================= */
 
-const { app, BrowserWindow, ipcMain, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, session, shell } = require('electron');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { ApiClient } = require('./services/apiClient');
@@ -185,6 +185,69 @@ function webviewAccountLabel(guest) {
   }
 }
 
+const DEVELOPER_MENU_ROLES = new Set(['toggleDevTools', 'reload', 'forceReload']);
+
+function stripDeveloperMenuItems(menu) {
+  if (!menu) return;
+  for (const item of [...menu.items]) {
+    if (DEVELOPER_MENU_ROLES.has(item.role)) {
+      menu.remove(item);
+      continue;
+    }
+    if (item.submenu) stripDeveloperMenuItems(item.submenu);
+  }
+}
+
+function packagedMenuTemplate() {
+  const template = [];
+  if (process.platform === 'darwin') {
+    template.push({ role: 'appMenu' });
+  } else {
+    template.push({ label: 'File', submenu: [{ role: 'quit' }] });
+  }
+  template.push({ role: 'editMenu' });
+  template.push({ label: 'Window', submenu: [{ role: 'minimize' }, { role: 'close' }] });
+  return template;
+}
+
+function configureApplicationMenu() {
+  if (!app.isPackaged) return;
+  const current = Menu.getApplicationMenu();
+  if (current) {
+    stripDeveloperMenuItems(current);
+    return;
+  }
+  Menu.setApplicationMenu(Menu.buildFromTemplate(packagedMenuTemplate()));
+}
+
+function hardenWebContents(contents) {
+  if (!contents) return;
+
+  contents.on('devtools-opened', () => {
+    try { contents.closeDevTools(); } catch { /* ignore */ }
+  });
+
+  contents.on('before-input-event', (event, input) => {
+    const key = String(input.key || '').toLowerCase();
+    const isMac = process.platform === 'darwin';
+    const primaryModifier = isMac ? input.meta : input.control;
+    const developerModifier = isMac ? input.alt : input.shift;
+    const isDevToolsKey = key === 'i' || key === 'j' || key === 'c';
+    if (key === 'f12' || (primaryModifier && developerModifier && isDevToolsKey)) {
+      event.preventDefault();
+    }
+  });
+
+  contents.on('context-menu', (event) => {
+    event.preventDefault();
+  });
+}
+
+app.on('web-contents-created', (_event, contents) => {
+  if (!app.isPackaged) return;
+  hardenWebContents(contents);
+});
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1280,
@@ -336,6 +399,8 @@ function createWindow() {
 }
 
 app.whenReady().then(async () => {
+  configureApplicationMenu();
+
   // OS-aware default User-Agent for all sessions.
   const defaultSession = session.defaultSession;
   try {
@@ -344,7 +409,11 @@ app.whenReady().then(async () => {
     console.error('[main] setUserAgent failed:', err && err.message);
   }
 
-  apiClient = new ApiClient({ baseUrl: config.API_BASE_URL, sessionStore });
+  apiClient = new ApiClient({
+    baseUrl: config.API_BASE_URL,
+    updateBaseUrl: config.UPDATE_BASE_URL,
+    sessionStore,
+  });
   registerIpc(ipcMain, { apiClient, sessionStore, torManager, networkManager, config, webviewPreloadUrl });
 
   createWindow();

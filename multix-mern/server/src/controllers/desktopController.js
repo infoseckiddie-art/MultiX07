@@ -4,12 +4,15 @@ import { Plan } from '../models/Plan.js';
 import { ConnectedAccount } from '../models/ConnectedAccount.js';
 import { DesktopSession } from '../models/DesktopSession.js';
 import { ensurePlan } from '../services/authService.js';
-import { unauthorized, forbidden, notFound, conflict } from '../utils/AppError.js';
+import { unauthorized, forbidden, notFound, badRequest } from '../utils/AppError.js';
 import { ok, created } from '../utils/response.js';
 import { sha256, randomToken } from '../utils/ids.js';
 import { desktopTtlMs, signDesktopToken } from '../utils/tokens.js';
 import { audit } from '../utils/audit.js';
 import { effectivePlatform, inferPlatform } from '../utils/platform.js';
+import { generatePartitionName } from '../utils/partition.js';
+import { normalizePlatform, normalizeSemver, isSemver } from '../utils/releaseStorage.js';
+import { buildReleaseUpdate, findLatestRelease } from '../utils/releasePublic.js';
 
 function fallbackTitle(slug) {
   if (!slug) return 'Basic';
@@ -114,6 +117,22 @@ export async function me(req, res) {
   return ok(res, { user: userPayload(req.user, plan) });
 }
 
+// Public desktop update check. Accepts win32/darwin/linux (and the canonical
+// names) so the client can pass process.platform straight through.
+export async function checkUpdate(req, res) {
+  const platform = normalizePlatform(req.query.platform);
+  const currentVersion = normalizeSemver(req.query.currentVersion);
+  if (!isSemver(currentVersion)) throw badRequest('Invalid currentVersion');
+
+  const latest = await findLatestRelease(platform);
+  if (!latest) throw notFound('No releases published yet');
+
+  // Newly published releases must be visible on the very next check.
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.set('Pragma', 'no-cache');
+  return ok(res, buildReleaseUpdate(latest, { platform, currentVersion }));
+}
+
 export async function logout(req, res) {
   req.desktopSession.revokedAt = new Date();
   await req.desktopSession.save();
@@ -147,7 +166,10 @@ export async function createAccount(req, res) {
       .select('platform platformUrl partitionName')
       .lean(),
   ]);
-  const platform = inferPlatform(req.body);
+  const platform = inferPlatform({
+    platform: req.body.platform,
+    platformUrl: req.body.platformUrl,
+  });
   const count = existing.filter((account) => effectivePlatform(account) === platform).length;
   const max = plan?.maxAccounts ?? 3;
   if (max !== 0 && count >= max) {
@@ -156,15 +178,11 @@ export async function createAccount(req, res) {
     );
   }
 
-  const duplicate = await ConnectedAccount.exists({
-    user: req.user._id,
-    partitionName: req.body.partitionName,
-  });
-  if (duplicate) throw conflict('An account with that partition name already exists');
-
   const account = await ConnectedAccount.create({
-    ...req.body,
+    accountName: req.body.accountName,
+    platformUrl: req.body.platformUrl || '',
     platform,
+    partitionName: generatePartitionName(req.user._id, platform),
     user: req.user._id,
   });
   await audit(req, {

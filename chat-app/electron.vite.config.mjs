@@ -1,4 +1,4 @@
-import { defineConfig } from 'electron-vite';
+import { defineConfig, loadEnv } from 'electron-vite';
 import react from '@vitejs/plugin-react';
 import { resolve } from 'node:path';
 import { readdirSync } from 'node:fs';
@@ -25,51 +25,64 @@ function collectJsFiles(dir, out = [], prefix = '') {
 const mainInputs = Object.fromEntries(collectJsFiles(resolve(root, 'src/main')));
 const preloadInputs = Object.fromEntries(collectJsFiles(resolve(root, 'src/preload')));
 
-export default defineConfig({
-  main: {
-    entry: 'src/main/index.js',
-    resolve: {
-      alias: {
-        '@main': resolve(root, 'src/main'),
-        '@shared': shared,
+export default defineConfig(({ mode }) => {
+  // electron-vite exposes MAIN_VITE_* (and VITE_*) to the main process via
+  // `import.meta.env`. Loading the env here also picks up `.env` /
+  // `.env.<mode>` files so CI/release builds can bake in an API URL without
+  // editing source. Runtime MULTIX_API_URL still wins in src/main/config.js.
+  const env = loadEnv(mode, root, ['MAIN_VITE_', 'VITE_']);
+  const buildTimeApiUrl =
+    process.env.MAIN_VITE_API_URL || env.MAIN_VITE_API_URL || process.env.MULTIX_API_URL || '';
+
+  return {
+    main: {
+      entry: 'src/main/index.js',
+      define: {
+        'import.meta.env.MAIN_VITE_API_URL': JSON.stringify(buildTimeApiUrl),
+      },
+      resolve: {
+        alias: {
+          '@main': resolve(root, 'src/main'),
+          '@shared': shared,
+        },
+      },
+      build: {
+        outDir: resolve(dist, 'main'),
+        rollupOptions: {
+          input: mainInputs,
+        },
       },
     },
-    build: {
-      outDir: resolve(dist, 'main'),
-      rollupOptions: {
-        input: mainInputs,
+    preload: {
+      entry: 'src/preload/index.js',
+      resolve: {
+        alias: {
+          '@preload': resolve(root, 'src/preload'),
+          '@shared': shared,
+        },
+      },
+      build: {
+        outDir: resolve(dist, 'preload'),
+        rollupOptions: {
+          input: preloadInputs,
+        },
       },
     },
-  },
-  preload: {
-    entry: 'src/preload/index.js',
-    resolve: {
-      alias: {
-        '@preload': resolve(root, 'src/preload'),
-        '@shared': shared,
+    renderer: {
+      root: resolve(root, 'src/renderer'),
+      resolve: {
+        alias: {
+          '@renderer': resolve(root, 'src/renderer/src'),
+          '@shared': shared,
+        },
+      },
+      plugins: [react()],
+      server: {
+        port: 5173,
+      },
+      build: {
+        outDir: resolve(dist, 'renderer'),
       },
     },
-    build: {
-      outDir: resolve(dist, 'preload'),
-      rollupOptions: {
-        input: preloadInputs,
-      },
-    },
-  },
-  renderer: {
-    root: resolve(root, 'src/renderer'),
-    resolve: {
-      alias: {
-        '@renderer': resolve(root, 'src/renderer/src'),
-        '@shared': shared,
-      },
-    },
-    plugins: [react()],
-    server: {
-      port: 5173,
-    },
-    build: {
-      outDir: resolve(dist, 'renderer'),
-    },
-  },
+  };
 });

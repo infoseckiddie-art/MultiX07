@@ -3,6 +3,7 @@ import {
   activate,
   me,
   logout,
+  checkUpdate,
   listAccounts,
   createAccount,
   deleteAccounts,
@@ -29,6 +30,12 @@ router.post(
   validate({ body: activateBodySchema }),
   asyncHandler(activate)
 );
+
+// Update checks are intentionally public: the client polls them before and
+// after activation, and they only expose already-published release metadata.
+router.get('/update-check', asyncHandler(checkUpdate));
+router.get('/updates/check', asyncHandler(checkUpdate));
+router.get('/releases/check', asyncHandler(checkUpdate));
 
 router.use(requireDesktopAuth);
 

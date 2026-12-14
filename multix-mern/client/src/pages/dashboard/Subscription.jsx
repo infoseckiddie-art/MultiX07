@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from 'react-router-dom';
 import { CalendarClock, Check, CreditCard, ExternalLink, Send, Ticket } from 'lucide-react';
 import { userApi } from '../../api/user.js';
 import { getErrorMessage } from '../../api/client.js';
@@ -11,22 +10,14 @@ import { Modal } from '../../components/Modal.jsx';
 import { daysLeft, formatCurrency, formatDate } from '../../utils/format.js';
 import { cn } from '../../utils/cn.js';
 
-const durations = [
-  { months: 1, label: '1 month' },
-  { months: 3, label: '3 months' },
-  { months: 6, label: '6 months' },
-  { months: 12, label: '12 months' },
-];
-
 export function Subscription() {
   const toast = useToast();
-  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { updateUser } = useAuth();
   const [open, setOpen] = useState(false);
   const [code, setCode] = useState('');
-  const [durationMonths, setDurationMonths] = useState(1);
   const [error, setError] = useState('');
+  const [redeemed, setRedeemed] = useState(null);
 
   const { data: subscription, isLoading } = useQuery({
     queryKey: ['subscription'],
@@ -42,26 +33,33 @@ export function Subscription() {
   const remaining = daysLeft(subscription?.expiresAt);
 
   const redeem = useMutation({
-    mutationFn: () => userApi.redeem({ code, durationMonths }),
+    mutationFn: () => userApi.redeem({ code }),
     onSuccess: (response) => {
       const result = response.data.data;
       updateUser(result.user);
       queryClient.invalidateQueries({ queryKey: ['subscription'] });
       queryClient.invalidateQueries({ queryKey: ['accounts'] });
       toast.success('Invitation code redeemed successfully');
-      setOpen(false);
-      setCode('');
-      navigate('/app/payment', {
-        state: {
-          plan: result.plan,
-          durationMonths,
-          inviteCode: code.toUpperCase(),
-          expiresAt: result.expiresAt,
-        },
+      setRedeemed({
+        plan: result.plan,
+        expiresAt: result.subscriptionExpiresAt || result.expiresAt,
       });
+      setCode('');
     },
     onError: (requestError) => setError(getErrorMessage(requestError, 'Could not redeem the code')),
   });
+
+  const openRedeem = () => {
+    setRedeemed(null);
+    setError('');
+    setOpen(true);
+  };
+
+  const closeRedeem = () => {
+    setOpen(false);
+    setRedeemed(null);
+    setError('');
+  };
 
   const submit = (event) => {
     event.preventDefault();
@@ -80,7 +78,7 @@ export function Subscription() {
         title="Subscription"
         description="View your current plan, redeem an invitation code and coordinate payment on Telegram."
         actions={
-          <Button onClick={() => setOpen(true)}>
+          <Button onClick={openRedeem}>
             <Ticket className="h-4 w-4" /> Redeem code
           </Button>
         }
@@ -190,7 +188,7 @@ export function Subscription() {
                 <Button
                   className="mt-5 w-full"
                   variant={active ? 'outline' : plan.isFeatured ? 'primary' : 'outline'}
-                  onClick={() => setOpen(true)}
+                  onClick={openRedeem}
                   disabled={active}
                 >
                   {active ? 'Current plan' : plan.buttonText || 'Choose plan'}
@@ -203,61 +201,57 @@ export function Subscription() {
 
       <Modal
         open={open}
-        onClose={() => setOpen(false)}
+        onClose={closeRedeem}
         title="Redeem invitation code"
         description="Codes are single-use and must match the plan they were issued for."
         footer={
-          <>
-            <Button variant="outline" onClick={() => setOpen(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" form="redeem-form" loading={redeem.isPending}>
-              Redeem code
-            </Button>
-          </>
+          redeemed ? (
+            <Button onClick={closeRedeem}>Done</Button>
+          ) : (
+            <>
+              <Button variant="outline" onClick={closeRedeem}>
+                Cancel
+              </Button>
+              <Button type="submit" form="redeem-form" loading={redeem.isPending}>
+                Redeem code
+              </Button>
+            </>
+          )
         }
       >
-        <form id="redeem-form" onSubmit={submit} className="space-y-4">
-          <Input
-            label="Invitation code"
-            placeholder="ABCD1234EFGH"
-            value={code}
-            onChange={(event) => setCode(event.target.value.toUpperCase())}
-            autoComplete="off"
-          />
-          <div>
-            <span className="label">Duration</span>
-            <div className="flex flex-wrap gap-2">
-              {durations.map((duration) => {
-                const active = durationMonths === duration.months;
-                return (
-                  <button
-                    key={duration.months}
-                    type="button"
-                    onClick={() => setDurationMonths(duration.months)}
-                    className={cn(
-                      'rounded-full border px-4 py-1.5 text-xs font-semibold transition-all duration-300 ease-smooth',
-                      active
-                        ? 'border-accent/40 bg-accent-soft text-accent-strong dark:text-accent'
-                        : 'border-line bg-surface text-muted hover:bg-surface-hover hover:text-ink'
-                    )}
-                    aria-pressed={active}
-                  >
-                    {duration.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-          {error ? (
-            <p className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-sm text-danger">
-              {error}
+        {redeemed ? (
+          <div className="space-y-3 rounded-xl border border-success/30 bg-success/10 p-4">
+            <p className="flex items-center gap-2 text-sm font-semibold text-ink">
+              <Check className="h-4 w-4 text-success" /> Invitation code redeemed
             </p>
-          ) : null}
-          <p className="rounded-lg border border-line bg-elevated/60 px-3 py-2 text-xs text-muted">
-            After redeeming, you will see a payment summary with the Telegram handoff.
-          </p>
-        </form>
+            <p className="text-sm text-muted">
+              Your <span className="font-semibold text-ink">{redeemed.plan?.title || 'Pro'}</span>{' '}
+              plan is now active.
+            </p>
+            <p className="text-sm text-muted">
+              Expires on{' '}
+              <span className="font-semibold text-ink">
+                {redeemed.expiresAt ? formatDate(redeemed.expiresAt) : 'Never'}
+              </span>
+              .
+            </p>
+          </div>
+        ) : (
+          <form id="redeem-form" onSubmit={submit} className="space-y-4">
+            <Input
+              label="Invitation code"
+              placeholder="ABCD1234EFGH"
+              value={code}
+              onChange={(event) => setCode(event.target.value.toUpperCase())}
+              autoComplete="off"
+            />
+            {error ? (
+              <p className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-sm text-danger">
+                {error}
+              </p>
+            ) : null}
+          </form>
+        )}
       </Modal>
     </div>
   );

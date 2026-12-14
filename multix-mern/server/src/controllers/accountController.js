@@ -5,6 +5,8 @@ import { forbidden, notFound } from '../utils/AppError.js';
 import { ok, created } from '../utils/response.js';
 import { audit } from '../utils/audit.js';
 import { effectivePlatform, inferPlatform } from '../utils/platform.js';
+import { generatePartitionName } from '../utils/partition.js';
+import { toWebAccount, toWebAccounts } from '../utils/accountView.js';
 
 async function planFor(user) {
   await ensurePlan(user);
@@ -25,7 +27,7 @@ export async function listAccounts(req, res) {
     ConnectedAccount.find({ user: req.user._id }).sort({ createdAt: -1 }).lean(),
     planFor(req.user),
   ]);
-  return ok(res, accounts, {
+  return ok(res, toWebAccounts(accounts), {
     used: accounts.length,
     max: plan?.maxAccounts ?? 3,
     planSlug: req.user.planSlug,
@@ -41,7 +43,10 @@ export async function createAccount(req, res) {
       .select('platform platformUrl partitionName')
       .lean(),
   ]);
-  const platform = inferPlatform(req.body);
+  const platform = inferPlatform({
+    platform: req.body.platform,
+    platformUrl: req.body.platformUrl,
+  });
   const count = existing.filter((account) => effectivePlatform(account) === platform).length;
   const max = plan?.maxAccounts ?? 3;
   if (max !== 0 && count >= max) {
@@ -51,33 +56,14 @@ export async function createAccount(req, res) {
   }
 
   const account = await ConnectedAccount.create({
-    ...req.body,
+    accountName: req.body.accountName,
+    platformUrl: req.body.platformUrl || '',
     platform,
+    partitionName: generatePartitionName(req.user._id, platform),
     user: req.user._id,
   });
   await audit(req, { action: 'account.create', targetType: 'account', targetId: account._id });
-  return created(res, account);
-}
-
-export async function updateAccount(req, res) {
-  const account = await ConnectedAccount.findOne({ _id: req.params.id, user: req.user._id });
-  if (!account) throw notFound('Account not found');
-  const { accountName, partitionName, platformUrl, platform } = req.body;
-  if (accountName !== undefined) account.accountName = accountName;
-  if (partitionName !== undefined) account.partitionName = partitionName;
-  if (platformUrl !== undefined) account.platformUrl = platformUrl;
-  if (platform !== undefined) {
-    account.platform = inferPlatform({
-      platform,
-      platformUrl: account.platformUrl,
-      partitionName: account.partitionName,
-    });
-  } else if (!account.platform) {
-    account.platform = inferPlatform(account);
-  }
-  await account.save();
-  await audit(req, { action: 'account.update', targetType: 'account', targetId: account._id });
-  return ok(res, account);
+  return created(res, toWebAccount(account));
 }
 
 export async function deleteAccount(req, res) {

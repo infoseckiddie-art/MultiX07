@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Pencil, Search, Trash2, UserRound } from 'lucide-react';
+import { Check, Copy, Pencil, Search, Trash2, UserRound } from 'lucide-react';
 import { adminApi } from '../../api/admin.js';
 import { getErrorMessage } from '../../api/client.js';
 import { useToast } from '../../context/ToastContext.jsx';
@@ -15,7 +15,7 @@ import {
   Skeleton,
 } from '../../components/ui.jsx';
 import { ConfirmDialog, Modal } from '../../components/Modal.jsx';
-import { formatDate } from '../../utils/format.js';
+import { formatDate, formatDateTime } from '../../utils/format.js';
 
 function toLocalInput(value) {
   if (!value) return '';
@@ -25,6 +25,65 @@ function toLocalInput(value) {
   return new Date(date.getTime() - offset).toISOString().slice(0, 16);
 }
 
+function isFreePlanSlug(slug) {
+  return slug === 'basic' || slug === 'free';
+}
+
+function expiryLabel(user) {
+  if (user.subscriptionExpiresAt) return formatDate(user.subscriptionExpiresAt);
+  if (!isFreePlanSlug(user.planSlug)) return 'Lifetime';
+  return '—';
+}
+
+function inviteCodeLabel(item) {
+  const days = Number(item?.durationDays);
+  return Number.isFinite(days) && days > 0 ? `${item.code} : ${days}d` : item.code;
+}
+
+function InviteCodeCell({ user, copied, onCopy, onShowHistory }) {
+  const codes = user.inviteCodes || [];
+  const latest = user.latestInviteCode || codes[0] || (user.inviteCode ? { code: user.inviteCode } : null);
+  if (!latest) return <span className="text-sm text-muted">—</span>;
+
+  const previousCount = codes.length > 1 ? codes.length - 1 : 0;
+
+  return (
+    <div className="flex items-center gap-2">
+      <code className="rounded-md border border-line bg-elevated px-2 py-1 font-mono text-xs text-ink">
+        {inviteCodeLabel(latest)}
+      </code>
+      <button
+        type="button"
+        onClick={() => onCopy(latest.code)}
+        className="text-muted hover:text-ink"
+        aria-label={`Copy invite code ${latest.code}`}
+        title="Copy code"
+      >
+        {copied ? <Check className="h-3.5 w-3.5 text-success" /> : <Copy className="h-3.5 w-3.5" />}
+      </button>
+      {previousCount > 0 ? (
+        <button
+          type="button"
+          onClick={() => onShowHistory(user)}
+          className="rounded-full border border-line bg-elevated px-2 py-0.5 text-xs text-muted transition hover:border-accent hover:text-ink"
+          aria-label={`View ${previousCount} older invite code${previousCount > 1 ? 's' : ''}`}
+          title="View redeemed code history"
+        >
+          +{previousCount}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+const durationOptions = [
+  { value: '30', label: '30 days' },
+  { value: '90', label: '90 days' },
+  { value: '365', label: '365 days' },
+  { value: 'lifetime', label: 'Lifetime' },
+  { value: 'custom', label: 'Custom expiry date' },
+];
+
 export function AdminUsers() {
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -33,9 +92,17 @@ export function AdminUsers() {
   const [search, setSearch] = useState('');
   const [plan, setPlan] = useState('');
   const [editing, setEditing] = useState(null);
-  const [form, setForm] = useState({ planSlug: 'basic', subscriptionExpiresAt: '', locked: false, emailVerified: true });
+  const [form, setForm] = useState({
+    planSlug: 'basic',
+    duration: '30',
+    subscriptionExpiresAt: '',
+    locked: false,
+    emailVerified: true,
+  });
   const [confirm, setConfirm] = useState(null);
   const [error, setError] = useState('');
+  const [copiedCode, setCopiedCode] = useState('');
+  const [historyUser, setHistoryUser] = useState(null);
 
   const plansQuery = useQuery({
     queryKey: ['admin', 'plans'],
@@ -48,15 +115,25 @@ export function AdminUsers() {
   });
 
   const save = useMutation({
-    mutationFn: () =>
-      adminApi.updateUser(editing._id, {
+    mutationFn: () => {
+      const payload = {
         planSlug: form.planSlug,
-        subscriptionExpiresAt: form.subscriptionExpiresAt
-          ? new Date(form.subscriptionExpiresAt).toISOString()
-          : null,
         locked: form.locked,
         emailVerified: form.emailVerified,
-      }),
+      };
+      if (isFreePlanSlug(form.planSlug)) {
+        payload.subscriptionExpiresAt = null;
+      } else if (form.duration === 'lifetime') {
+        payload.lifetime = true;
+      } else if (form.duration === 'custom') {
+        payload.subscriptionExpiresAt = form.subscriptionExpiresAt
+          ? new Date(form.subscriptionExpiresAt).toISOString()
+          : null;
+      } else {
+        payload.durationDays = Number(form.duration);
+      }
+      return adminApi.updateUser(editing._id, payload);
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
       queryClient.invalidateQueries({ queryKey: ['admin', 'stats'] });
@@ -78,9 +155,11 @@ export function AdminUsers() {
   });
 
   const openEdit = (user) => {
+    const free = isFreePlanSlug(user.planSlug);
     setEditing(user);
     setForm({
       planSlug: user.planSlug || 'basic',
+      duration: free ? '30' : user.subscriptionExpiresAt ? 'custom' : 'lifetime',
       subscriptionExpiresAt: toLocalInput(user.subscriptionExpiresAt),
       locked: Boolean(user.lockedUntil && new Date(user.lockedUntil) > new Date()),
       emailVerified: Boolean(user.emailVerified),
@@ -88,10 +167,34 @@ export function AdminUsers() {
     setError('');
   };
 
+  const changePlan = (slug) => {
+    setForm((prev) => ({
+      ...prev,
+      planSlug: slug,
+      duration:
+        isFreePlanSlug(slug) || prev.planSlug === slug
+          ? prev.duration
+          : '30',
+    }));
+  };
+
   const applySearch = (event) => {
     event.preventDefault();
     setPage(1);
     setSearch(searchInput.trim());
+  };
+
+  const copyInviteCode = async (code) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedCode(code);
+      toast.success('Code copied');
+      window.setTimeout(() => {
+        setCopiedCode((current) => (current === code ? '' : current));
+      }, 1500);
+    } catch {
+      toast.error('Could not copy');
+    }
   };
 
   const users = usersQuery.data?.data || [];
@@ -110,7 +213,7 @@ export function AdminUsers() {
           <div className="flex-1">
             <Input
               label="Search"
-              placeholder="Username, email or invite code"
+              placeholder="Name, email or invite code"
               value={searchInput}
               onChange={(event) => setSearchInput(event.target.value)}
             />
@@ -145,6 +248,7 @@ export function AdminUsers() {
               <thead>
                 <tr>
                   <th>User</th>
+                  <th>Invite code</th>
                   <th>Plan</th>
                   <th>Expires</th>
                   <th>Status</th>
@@ -165,8 +269,16 @@ export function AdminUsers() {
                         </div>
                       </div>
                     </td>
-                    <td><Badge tone={user.planSlug === 'basic' ? 'default' : 'accent'}>{user.planSlug}</Badge></td>
-                    <td className="text-sm text-muted">{user.subscriptionExpiresAt ? formatDate(user.subscriptionExpiresAt) : '—'}</td>
+                    <td>
+                      <InviteCodeCell
+                        user={user}
+                        copied={copiedCode === user.inviteCode}
+                        onCopy={copyInviteCode}
+                        onShowHistory={setHistoryUser}
+                      />
+                    </td>
+                    <td><Badge tone={isFreePlanSlug(user.planSlug) ? 'default' : 'accent'}>{user.planSlug}</Badge></td>
+                    <td className="text-sm text-muted">{expiryLabel(user)}</td>
                     <td>
                       {user.lockedUntil && new Date(user.lockedUntil) > new Date() ? (
                         <Badge tone="danger">Locked</Badge>
@@ -190,7 +302,7 @@ export function AdminUsers() {
                 ))}
                 {users.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="py-10 text-center text-sm text-muted">No users match this search.</td>
+                    <td colSpan={6} className="py-10 text-center text-sm text-muted">No users match this search.</td>
                   </tr>
                 ) : null}
               </tbody>
@@ -224,18 +336,45 @@ export function AdminUsers() {
           <Select
             label="Plan"
             value={form.planSlug}
-            onChange={(event) => setForm({ ...form, planSlug: event.target.value })}
+            onChange={(event) => changePlan(event.target.value)}
           >
             {(plansQuery.data || []).map((item) => (
               <option key={item.slug} value={item.slug}>{item.title}</option>
             ))}
           </Select>
-          <Input
-            label="Subscription expiry"
-            type="datetime-local"
-            value={form.subscriptionExpiresAt}
-            onChange={(event) => setForm({ ...form, subscriptionExpiresAt: event.target.value })}
-          />
+          {isFreePlanSlug(form.planSlug) ? (
+            <p className="rounded-lg border border-line bg-elevated/60 px-3 py-2 text-xs text-muted">
+              Free plans have no subscription expiry.
+            </p>
+          ) : (
+            <>
+              <Select
+                label="Subscription duration"
+                value={form.duration}
+                onChange={(event) => setForm({ ...form, duration: event.target.value })}
+              >
+                {durationOptions.map((option) => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
+              </Select>
+              {form.duration === 'custom' ? (
+                <Input
+                  label="Subscription expiry"
+                  type="datetime-local"
+                  value={form.subscriptionExpiresAt}
+                  onChange={(event) =>
+                    setForm({ ...form, subscriptionExpiresAt: event.target.value })
+                  }
+                />
+              ) : (
+                <p className="text-xs text-muted">
+                  {form.duration === 'lifetime'
+                    ? 'Lifetime access never expires.'
+                    : 'Extends from the current expiry when the Pro subscription is still active.'}
+                </p>
+              )}
+            </>
+          )}
           <div className="flex flex-wrap gap-4">
             <label className="flex items-center gap-2 text-sm text-ink">
               <input
@@ -260,6 +399,53 @@ export function AdminUsers() {
             <p className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-sm text-danger">{error}</p>
           ) : null}
         </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(historyUser)}
+        onClose={() => setHistoryUser(null)}
+        title="Redeemed invite codes"
+        description={
+          historyUser ? `${historyUser.username} · ${historyUser.email}` : ''
+        }
+        size="md"
+      >
+        <ul className="space-y-2">
+          {(historyUser?.inviteCodes || []).map((entry, index) => (
+            <li
+              key={`${entry.code}-${index}`}
+              className="flex flex-col gap-2 rounded-xl border border-line bg-elevated px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <code className="rounded-md border border-line bg-surface px-2 py-1 font-mono text-xs text-ink">
+                    {inviteCodeLabel(entry)}
+                  </code>
+                  {entry.plan ? <Badge tone="accent">{entry.plan}</Badge> : null}
+                </div>
+                <p className="mt-1 text-xs text-muted">
+                  Redeemed {formatDateTime(entry.redeemedAt)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => copyInviteCode(entry.code)}
+                className="inline-flex items-center gap-1 self-start rounded-md border border-line px-2 py-1 text-xs text-muted transition hover:border-accent hover:text-ink sm:self-auto"
+                aria-label={`Copy invite code ${entry.code}`}
+              >
+                {copiedCode === entry.code ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-success" /> Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" /> Copy
+                  </>
+                )}
+              </button>
+            </li>
+          ))}
+        </ul>
       </Modal>
 
       <ConfirmDialog

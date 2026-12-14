@@ -17,9 +17,23 @@ const MAX_FAILED = 5;
 const LOCK_MS = 15 * 60 * 1000;
 
 export async function ensurePlan(user) {
-  if (!user?.subscriptionExpiresAt) return user;
+  if (!user) return user;
+
+  const isFreePlan = user.planSlug === 'basic' || user.planSlug === 'free';
+  if (isFreePlan) {
+    // Free plans must never carry a paid expiry date.
+    if (user.subscriptionExpiresAt) {
+      user.subscriptionExpiresAt = null;
+      await user.save();
+    }
+    return user;
+  }
+
+  // A null expiry on a paid plan is an intentional lifetime subscription.
+  if (!user.subscriptionExpiresAt) return user;
   if (user.subscriptionExpiresAt.getTime() > Date.now()) return user;
-  if (user.planSlug === 'basic' || user.planSlug === 'free') return user;
+
+  // Expired paid subscriptions fall back to Basic and drop the stale expiry.
   user.planSlug = 'basic';
   user.subscriptionExpiresAt = null;
   await user.save();

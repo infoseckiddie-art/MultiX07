@@ -246,6 +246,14 @@ export async function createItem(req, res) {
   }
   const doc = await getOrCreate();
   const arr = getArr(doc, path);
+  if ('sortOrder' in req.body) {
+    const max = arr.reduce((top, item) => Math.max(top, Number(item.sortOrder) || 0), 0);
+    if (!req.body.sortOrder || req.body.sortOrder <= max) req.body.sortOrder = max + 1;
+  }
+  if ('stepNumber' in req.body) {
+    const max = arr.reduce((top, item) => Math.max(top, Number(item.stepNumber) || 0), 0);
+    if (!req.body.stepNumber || req.body.stepNumber <= max) req.body.stepNumber = max + 1;
+  }
   arr.push(req.body);
   doc.updatedBy = req.user?._id || null;
   await doc.save();
@@ -306,6 +314,7 @@ export async function reorderItems(req, res) {
   arr.splice(0, arr.length, ...reordered);
   arr.forEach((item, idx) => {
     if (item.sortOrder !== undefined) item.sortOrder = idx + 1;
+    if (item.stepNumber !== undefined) item.stepNumber = idx + 1;
   });
   doc.updatedBy = req.user?._id || null;
   await doc.save();
@@ -335,9 +344,14 @@ export async function resetLanding(req, res) {
 function getArr(doc, path) {
   const parts = path.split('.');
   let cur = doc;
-  for (const p of parts) {
-    if (cur[p] === undefined) cur[p] = [];
-    cur = cur[p];
+  for (let i = 0; i < parts.length; i += 1) {
+    const key = parts[i];
+    if (i === parts.length - 1) {
+      if (!Array.isArray(cur[key])) cur[key] = [];
+      return cur[key];
+    }
+    if (!cur[key] || typeof cur[key] !== 'object') cur[key] = {};
+    cur = cur[key];
   }
-  return cur;
+  return [];
 }

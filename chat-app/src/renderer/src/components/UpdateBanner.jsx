@@ -34,7 +34,7 @@ export default function UpdateBanner({ show = false, version = '', url = '', not
   return (
     <div
       role="status"
-      className={`fixed bottom-4 right-4 z-50 w-[340px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-card border bg-elevated shadow-modal animate-slide-up ${
+      className={`fixed right-4 top-4 z-50 w-[340px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-card border bg-elevated shadow-modal animate-slide-up ${
         mandatory ? 'border-warning/40' : 'border-line'
       }`}
     >

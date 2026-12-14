@@ -6,7 +6,7 @@
 
 import { useEffect, useState } from 'react';
 import {
-  AlertTriangle, Clock, Globe2, Info, Languages, LogOut, Monitor, Moon,
+  AlertTriangle, CheckCircle2, Clock, Download, Globe2, Info, Languages, LogOut, Monitor, Moon,
   RefreshCw, Sparkles, Sun, UserRound, WifiOff, Zap,
 } from 'lucide-react';
 import { useAuthStore } from '@renderer/store/useAuthStore';
@@ -55,6 +55,8 @@ export default function SettingsView() {
   const offline = useAuthStore((state) => state.offline);
   const appInfo = useSystemStore((state) => state.appInfo);
   const loadAppInfo = useSystemStore((state) => state.loadAppInfo);
+  const updateInfo = useSystemStore((state) => state.updateInfo);
+  const checkForUpdates = useSystemStore((state) => state.checkForUpdates);
   const [engine, setEngine] = useState(DEFAULT_ENGINE_SETTINGS);
   const [cloudStatus, setCloudStatus] = useState(null);
   const [statusError, setStatusError] = useState('');
@@ -63,6 +65,8 @@ export default function SettingsView() {
   const [savingEngine, setSavingEngine] = useState(false);
   const [apiKeyDraft, setApiKeyDraft] = useState('');
   const [testState, setTestState] = useState({ running: false, result: null, error: '' });
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateFeedback, setUpdateFeedback] = useState(null);
 
   useEffect(() => {
     void loadAppInfo();
@@ -182,6 +186,38 @@ export default function SettingsView() {
         result: null,
         error: err && err.message ? err.message : 'Translation failed',
       });
+    }
+  }
+
+  async function handleCheckForUpdates() {
+    setUpdateChecking(true);
+    setUpdateFeedback(null);
+    try {
+      const res = await checkForUpdates();
+      if (res && res.error) {
+        setUpdateFeedback({ tone: 'danger', message: res.error });
+        return;
+      }
+      const next = useSystemStore.getState().updateInfo;
+      if (next.hasUpdate) {
+        setUpdateFeedback({ tone: 'accent', message: `Update v${next.latestVersion} available` });
+      } else {
+        setUpdateFeedback({ tone: 'success', message: "You're up to date" });
+      }
+    } catch (err) {
+      setUpdateFeedback({ tone: 'danger', message: err && err.message ? err.message : 'Update check failed' });
+    } finally {
+      setUpdateChecking(false);
+    }
+  }
+
+  function openUpdateDownload() {
+    const url = updateInfo.downloadUrl;
+    if (!url) return;
+    try {
+      window.multix?.system?.openExternal(url);
+    } catch (err) {
+      console.error('[renderer] update download failed:', err);
     }
   }
 
@@ -456,6 +492,64 @@ export default function SettingsView() {
             </div>
           </div>
         </SectionCard>
+
+        <div id="app-updates-settings" className="scroll-mt-4">
+          <SectionCard
+            title="App Updates"
+            description="Check for the latest MultiX release and download it when available."
+            icon={Download}
+            actions={updateInfo.hasUpdate ? <Badge variant="accent" size="sm">Update available</Badge> : null}
+          >
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-medium text-ink-muted">Current version</span>
+                <Badge variant="neutral" size="sm" className="font-mono tabular-nums">v{appInfo.version || '2.0.0'}</Badge>
+              </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={RefreshCw}
+                loading={updateChecking}
+                onClick={() => void handleCheckForUpdates()}
+              >
+                Check for Updates
+              </Button>
+            </div>
+
+            {updateFeedback ? (
+              <p
+                className={`mt-2 inline-flex items-center gap-1.5 text-[11px] leading-5 ${
+                  updateFeedback.tone === 'success'
+                    ? 'text-success-strong'
+                    : updateFeedback.tone === 'danger'
+                      ? 'text-danger-strong'
+                      : 'text-accent-strong'
+                }`}
+              >
+                {updateFeedback.tone === 'success' ? <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" /> : null}
+                {updateFeedback.message}
+              </p>
+            ) : null}
+
+            {updateInfo.hasUpdate ? (
+              <div className="mt-3 rounded-lg border border-accent/30 bg-accent-soft/50 p-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[13px] font-semibold text-ink">Update available</span>
+                  <Badge variant="accent" size="sm" className="font-mono tabular-nums">v{updateInfo.latestVersion}</Badge>
+                  {updateInfo.mandatory ? <Badge variant="warning" size="xs">Required</Badge> : null}
+                </div>
+                {updateInfo.releaseNotes ? (
+                  <p className="mt-2 max-h-40 overflow-y-auto whitespace-pre-line text-[11px] leading-5 text-ink-secondary">
+                    {updateInfo.releaseNotes}
+                  </p>
+                ) : null}
+                <Button variant="primary" size="sm" icon={Download} onClick={openUpdateDownload} className="mt-3">
+                  Download Update
+                </Button>
+              </div>
+            ) : null}
+          </SectionCard>
+        </div>
 
         <SectionCard
           title="Danger zone"

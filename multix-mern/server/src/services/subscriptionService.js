@@ -5,11 +5,9 @@ import { User } from '../models/User.js';
 import { badRequest, conflict, notFound } from '../utils/AppError.js';
 import { ensurePlan } from './authService.js';
 
-function addDays(date, days) {
-  return new Date(date.getTime() + days * 86400000);
-}
+const DAY_MS = 86400000;
 
-async function redeemWithin(userId, { code, durationMonths }, dbSession) {
+async function redeemWithin(userId, { code }, dbSession) {
   const normalizedCode = code.toUpperCase();
   const now = new Date();
 
@@ -44,14 +42,16 @@ async function redeemWithin(userId, { code, durationMonths }, dbSession) {
   }
 
   const nowMs = now.getTime();
-  const activeSamePlan =
-    user.planSlug === plan.slug &&
-    user.subscriptionExpiresAt &&
-    user.subscriptionExpiresAt.getTime() > nowMs;
-  const currentExpiry = activeSamePlan ? user.subscriptionExpiresAt.getTime() : nowMs;
+  const currentExpiry =
+    user.subscriptionExpiresAt && user.subscriptionExpiresAt.getTime() > nowMs
+      ? user.subscriptionExpiresAt.getTime()
+      : nowMs;
+  const durationDays = invite.durationDays > 0 ? invite.durationDays : 30;
 
   user.planSlug = plan.slug;
-  user.subscriptionExpiresAt = addDays(new Date(currentExpiry), durationMonths * 30);
+  user.subscriptionExpiresAt = new Date(
+    Math.max(nowMs, currentExpiry) + durationDays * DAY_MS
+  );
 
   try {
     await user.save({ session: dbSession });

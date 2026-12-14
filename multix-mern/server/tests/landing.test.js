@@ -104,6 +104,78 @@ describe('Landing admin CRUD', () => {
     expect(res.status).toBe(200);
   });
 
+  it('creates, updates, reorders and deletes a messenger platform', async () => {
+    const token = await loginAdmin();
+
+    const create = await request(app)
+      .post('/api/v1/_ops/landing/items/platforms')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        name: 'Messenger',
+        category: 'messaging',
+        iconKey: 'messenger',
+        badge: 'New',
+        description: 'Chat with clients in isolation',
+        accentColor: '#0084FF',
+      });
+    expect(create.status).toBe(201);
+    expect(create.body.data.iconKey).toBe('messenger');
+    const id = create.body.data._id;
+
+    const update = await request(app)
+      .patch(`/api/v1/_ops/landing/items/platforms/${id}`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'Facebook Messenger', iconKey: 'messenger', badge: 'Updated' });
+    expect(update.status).toBe(200);
+    expect(update.body.data.name).toBe('Facebook Messenger');
+
+    const admin = await request(app).get('/api/v1/_ops/landing').set('Authorization', `Bearer ${token}`);
+    const ids = admin.body.data.platformsSection.items.map((i) => i._id);
+    const reordered = [id, ...ids.filter((itemId) => itemId !== id)];
+    const reorder = await request(app)
+      .patch('/api/v1/_ops/landing/items/platforms/reorder')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ ids: reordered });
+    expect(reorder.status).toBe(200);
+
+    const pub = await request(app).get('/api/v1/landing');
+    const first = pub.body.data.platformsSection.items[0];
+    expect(first._id).toBe(id);
+    expect(first.iconKey).toBe('messenger');
+    expect(first.name).toBe('Facebook Messenger');
+
+    const del = await request(app)
+      .delete(`/api/v1/_ops/landing/items/platforms/${id}`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(del.status).toBe(200);
+
+    const after = await request(app).get('/api/v1/landing');
+    expect(after.body.data.platformsSection.items.some((item) => item._id === id)).toBe(false);
+  });
+
+  it('rejects an invalid icon key', async () => {
+    const token = await loginAdmin();
+    const res = await request(app)
+      .post('/api/v1/_ops/landing/items/platforms')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'Bad Icon', category: 'messaging', iconKey: 'Messenger!' });
+    expect(res.status).toBe(422);
+  });
+
+  it('allows deleting every platform so the list becomes empty', async () => {
+    const token = await loginAdmin();
+    const admin = await request(app).get('/api/v1/_ops/landing').set('Authorization', `Bearer ${token}`);
+    const ids = admin.body.data.platformsSection.items.map((i) => i._id);
+    for (const id of ids) {
+      const del = await request(app)
+        .delete(`/api/v1/_ops/landing/items/platforms/${id}`)
+        .set('Authorization', `Bearer ${token}`);
+      expect(del.status).toBe(200);
+    }
+    const pub = await request(app).get('/api/v1/landing');
+    expect(pub.body.data.platformsSection.items).toEqual([]);
+  });
+
   it('rejects unsafe url', async () => {
     const token = await loginAdmin();
     const res = await request(app)

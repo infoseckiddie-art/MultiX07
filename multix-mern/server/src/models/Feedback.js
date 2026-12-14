@@ -7,6 +7,7 @@ const feedbackSchema = new mongoose.Schema(
     email: { type: String, default: '', lowercase: true, trim: true },
     message: { type: String, required: true, trim: true, maxlength: 2000 },
     status: { type: String, enum: ['new', 'read'], default: 'new', index: true },
+    isRead: { type: Boolean },
   },
   { timestamps: { createdAt: true, updatedAt: false } }
 );

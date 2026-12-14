@@ -5,10 +5,11 @@
 
 import { useMemo } from 'react';
 import {
-  LayoutDashboard, Settings, Sun, Moon, Monitor,
+  Download, LayoutDashboard, Settings, Sun, Moon, Monitor,
 } from 'lucide-react';
 import { useAccountsStore } from '@renderer/store/useAccountsStore';
 import { useUiStore } from '@renderer/store/useUiStore';
+import { useSystemStore } from '@renderer/store/useSystemStore';
 import { PLATFORMS, PLATFORM_IDS } from '@renderer/config/platforms';
 import { cn } from '@renderer/utils/cn';
 import PlatformIcon from '@renderer/components/ui/PlatformIcon';
@@ -19,6 +20,16 @@ import Logo from '@renderer/components/Logo';
 export default function Sidebar({ isPro, user }) {
   const { accounts, unreadByAccount } = useAccountsStore();
   const { view, setView, theme, resolvedTheme, cycleTheme } = useUiStore();
+  const updateInfo = useSystemStore((state) => state.updateInfo);
+  const updateBanner = useSystemStore((state) => state.updateBanner);
+  const updatePending = updateInfo.hasUpdate && !updateBanner.show;
+
+  const openUpdateSettings = () => {
+    setView('settings');
+    window.setTimeout(() => {
+      document.getElementById('app-updates-settings')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  };
 
   const platformStats = useMemo(() => {
     const stats = {};
@@ -97,6 +108,19 @@ export default function Sidebar({ isPro, user }) {
       </nav>
 
       <div className="flex flex-col items-center gap-1 border-t border-line px-2 py-2">
+        {updatePending ? (
+          <Tooltip label={`Update v${updateInfo.latestVersion} available`} side="right">
+            <button
+              type="button"
+              onClick={openUpdateSettings}
+              className={cn(railButton, 'text-accent-strong')}
+              aria-label={`Update v${updateInfo.latestVersion} available. Open App Updates settings.`}
+            >
+              <Download className="h-[17px] w-[17px]" aria-hidden="true" />
+              <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-accent ring-2 ring-app" aria-hidden="true" />
+            </button>
+          </Tooltip>
+        ) : null}
         <Tooltip label={`Theme: ${themeLabel}`} side="right">
           <button type="button" onClick={cycleTheme} className={railButton} aria-label={`Change theme. Current: ${themeLabel}`}>
             <ThemeIcon className="h-[17px] w-[17px]" aria-hidden="true" />
@@ -112,6 +136,9 @@ export default function Sidebar({ isPro, user }) {
           >
             {view === 'settings' ? <span className="absolute -left-2 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-accent" /> : null}
             <Settings className="h-[17px] w-[17px]" aria-hidden="true" />
+            {updatePending ? (
+              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-accent ring-2 ring-app" aria-hidden="true" />
+            ) : null}
           </button>
         </Tooltip>
         <Tooltip label={`${user?.username || 'Profile'}${isPro ? ' · Pro' : ''}`} side="right">

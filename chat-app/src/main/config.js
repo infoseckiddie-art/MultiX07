@@ -4,45 +4,57 @@
 ============================================================= */
 
 const { app } = require('electron');
+const { normalizeBaseUrl, requireSecureHttpUrl } = require('./urlSecurity');
 
-const APP_VERSION = '2.0.0';
-
-function isLocalhostHost(hostname) {
-  const host = String(hostname || '').toLowerCase();
-  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
-}
-
-// Packaged builds must talk to the backend over HTTPS. Plain HTTP is only
-// tolerated for local development against localhost.
-function requireSecureBaseUrl(value, name) {
-  const raw = String(value || '').trim();
-  let url;
+// Always report the version Electron actually loaded (package.json / asar)
+// so update checks cannot drift from the installed build.
+const APP_VERSION = (() => {
   try {
-    url = new URL(raw);
+    return app.getVersion() || '2.0.0';
   } catch {
-    throw new Error(`${name} must be a valid URL`);
+    return '2.0.0';
   }
-  if (url.protocol === 'https:') return raw.replace(/\/+$/, '');
-  if (url.protocol === 'http:' && !app.isPackaged && isLocalhostHost(url.hostname)) {
-    return raw.replace(/\/+$/, '');
+})();
+
+// Packaged builds are production. If this module is evaluated before Electron
+// has populated app metadata, fall back to NODE_ENV so dev tooling still works.
+function isPackagedApp() {
+  try {
+    if (app && typeof app.isPackaged === 'boolean') return app.isPackaged;
+  } catch {
+    // Ignore and use the environment fallback below.
   }
-  throw new Error(
-    `${name} must use https://${app.isPackaged ? '' : ' (http://localhost is allowed only in development)'}`
-  );
+  return process.env.NODE_ENV !== 'development';
 }
+
+const IS_PACKAGED = isPackagedApp();
 
 // Base URLs. The MultiX web backend exposes /api/v1, including the
 // desktop invitation-code endpoints. Override via env when proxying.
-const DEFAULT_API_BASE_URL = 'http://localhost:5000/api/v1';
-const API_BASE_URL = requireSecureBaseUrl(
-  process.env.MULTIX_API_URL || DEFAULT_API_BASE_URL,
+const DEFAULT_PROD_API_URL = 'https://multix07.com/api/v1';
+const DEFAULT_DEV_API_URL = 'http://localhost:5000/api/v1';
+const DEFAULT_API_BASE_URL = IS_PACKAGED ? DEFAULT_PROD_API_URL : DEFAULT_DEV_API_URL;
+
+// Resolution priority:
+//   1. Runtime env `MULTIX_API_URL`
+//   2. Build-time Vite env `MAIN_VITE_API_URL` (injected via electron-vite)
+//   3. Environment-aware default (local dev vs production HTTPS)
+// Runtime env still wins so CI and operators can override an installed build.
+const BUILD_TIME_API_URL = normalizeBaseUrl(import.meta.env?.MAIN_VITE_API_URL);
+
+const API_BASE_URL = requireSecureHttpUrl(
+  process.env.MULTIX_API_URL || BUILD_TIME_API_URL || DEFAULT_API_BASE_URL,
   'MULTIX_API_URL'
 );
+
+const MODE = IS_PACKAGED ? 'production' : 'development';
+console.log(`[MultiX config] mode=${MODE} API_BASE_URL=${API_BASE_URL}`);
+
 const ADS_BASE_URL = process.env.MULTIX_ADS_URL
-  ? requireSecureBaseUrl(process.env.MULTIX_ADS_URL, 'MULTIX_ADS_URL')
+  ? requireSecureHttpUrl(process.env.MULTIX_ADS_URL, 'MULTIX_ADS_URL')
   : API_BASE_URL;
 const UPDATE_BASE_URL = process.env.MULTIX_UPDATE_URL
-  ? requireSecureBaseUrl(process.env.MULTIX_UPDATE_URL, 'MULTIX_UPDATE_URL')
+  ? requireSecureHttpUrl(process.env.MULTIX_UPDATE_URL, 'MULTIX_UPDATE_URL')
   : API_BASE_URL;
 
 // Endpoints (relative to each base).

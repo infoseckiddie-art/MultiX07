@@ -2,9 +2,10 @@ import { Plan } from '../models/Plan.js';
 import { AdPromo } from '../models/AdPromo.js';
 import { Release } from '../models/Release.js';
 import { ReleaseNotification } from '../models/ReleaseNotification.js';
-import * as releaseStorage from '../utils/releaseStorage.js';
+import { normalizePlatform, normalizeSemver, isSemver } from '../utils/releaseStorage.js';
 import { streamReleaseDownload } from '../utils/releaseDownload.js';
 import {
+  buildReleaseUpdate,
   findLatestRelease,
   getLatestReleaseGroups,
   toPublicRelease,
@@ -71,29 +72,17 @@ export async function downloadRelease(req, res) {
 }
 
 export async function checkReleaseUpdate(req, res) {
-  const platform = req.query.platform || 'windows';
-  const currentVersion = String(req.query.currentVersion || '').trim();
-  if (!releaseStorage.isSemver(currentVersion)) throw badRequest('Invalid currentVersion');
-  const latest = await Release.findOne({ platform, status: 'published', isLatest: true }).lean();
+  const platform = normalizePlatform(req.query.platform);
+  const currentVersion = normalizeSemver(req.query.currentVersion);
+  if (!isSemver(currentVersion)) throw badRequest('Invalid currentVersion');
+  // Reuse the same "latest" resolution as the public download endpoints so a
+  // freshly published release is detected even if it was not flagged isLatest.
+  const latest = await findLatestRelease(platform);
   if (!latest) throw notFound('No releases published yet');
-  const updateAvailable = releaseStorage.compareSemver(currentVersion, latest.version) < 0;
-  const mandatory =
-    Boolean(latest.isMandatory) ||
-    (latest.minSupportedVersion ? releaseStorage.compareSemver(currentVersion, latest.minSupportedVersion) < 0 : false);
-  return ok(res, {
-    updateAvailable,
-    currentVersion,
-    latestVersion: latest.version,
-    installerType: latest.installerType,
-    isMandatory: mandatory,
-    minSupportedVersion: latest.minSupportedVersion || null,
-    downloadUrl: updateAvailable ? `/api/v1/releases/latest/download?platform=${encodeURIComponent(platform)}` : null,
-    downloadFileName: latest.downloadFileName,
-    fileSize: latest.fileSize,
-    sha256: latest.sha256,
-    changelog: latest.changelog,
-    publishedAt: latest.publishedAt,
-  });
+  // Never let an intermediary cache an update check across a new publish.
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.set('Pragma', 'no-cache');
+  return ok(res, buildReleaseUpdate(latest, { platform, currentVersion }));
 }
 
 export async function notifyRelease(req, res) {

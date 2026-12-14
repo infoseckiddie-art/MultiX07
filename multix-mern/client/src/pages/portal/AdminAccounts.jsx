@@ -45,7 +45,9 @@ export function AdminAccounts() {
                         <Layers className="h-4 w-4 text-muted" />
                         <div>
                           <p className="font-medium text-ink">{account.accountName}</p>
-                          <p className="text-xs text-muted">{account.partitionName}</p>
+                          <p className="text-xs text-muted">
+                            {account.partitionLabel || '••••••••••••••••'}
+                          </p>
                         </div>
                       </div>
                     </td>

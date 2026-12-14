@@ -67,6 +67,7 @@ contextBridge.exposeInMainWorld('multix', {
   system: {
     getActiveAds: () => invoke('system:get-active-ads'),
     checkUpdates: (payload) => invoke('system:check-updates', payload),
+    notifyUpdate: (payload) => invoke('system:notify-update', payload),
     openExternal: (url) => invoke('system:open-external', { url }),
     appInfo: () => invoke('system:app-info'),
     webviewPreload: () => invoke('system:webview-preload'),

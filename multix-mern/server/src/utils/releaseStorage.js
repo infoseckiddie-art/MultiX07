@@ -19,6 +19,17 @@ export function ensureReleaseStorageDir() {
 
 export const RELEASE_PLATFORMS = ['windows', 'macos', 'linux'];
 
+// Desktop clients report Node-style platform names (win32/darwin/linux).
+const PLATFORM_ALIASES = {
+  win32: 'windows',
+  windows: 'windows',
+  darwin: 'macos',
+  mac: 'macos',
+  macos: 'macos',
+  osx: 'macos',
+  linux: 'linux',
+};
+
 export const PLATFORM_DEFAULT_OS = {
   windows: 'Windows 10 / 11',
   macos: 'macOS 12+',
@@ -64,6 +75,7 @@ const INSTALLER_TYPES = new Set(Object.keys(INSTALLER_EXTENSIONS));
 
 export function normalizePlatform(value) {
   const platform = String(value || '').trim().toLowerCase();
+  if (PLATFORM_ALIASES[platform]) return PLATFORM_ALIASES[platform];
   return RELEASE_PLATFORMS.includes(platform) ? platform : 'windows';
 }
 
@@ -212,9 +224,15 @@ export async function deleteLocalReleaseFile(storageKey) {
   }
 }
 
+// Accepts optional leading "v"/"V" (e.g. "v1.0.1") so desktop clients and
+// admin input that include a prefix still compare correctly against "1.0.1".
+export function normalizeSemver(value) {
+  return String(value ?? '').trim().replace(/^[vV]/, '');
+}
+
 export function compareSemver(a, b) {
   const parse = (value) => {
-    const [core, pre] = String(value || '').split(/[-+]/, 2);
+    const [core, pre] = normalizeSemver(value).split(/[-+]/, 2);
     const parts = core.split('.').map((part) => Number(part) || 0);
     while (parts.length < 3) parts.push(0);
     return { parts, pre: pre || '' };
@@ -231,7 +249,7 @@ export function compareSemver(a, b) {
 }
 
 export function isSemver(value) {
-  return /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(String(value || '').trim());
+  return /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(normalizeSemver(value));
 }
 
 export function generateSafeStorageKey(version, ext, platform = 'windows') {

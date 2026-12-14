@@ -1,7 +1,7 @@
 /* =============================================================
    renderer/store/useUiStore.js
    Shell UI state: view, theme preference, sub-panel collapse,
-   AI drawer, modals and the dismissible update banner.
+   AI drawer and modals.
 ============================================================= */
 
 import { create } from 'zustand';
@@ -93,8 +93,4 @@ export const useUiStore = create((set, get) => ({
     modalData: data,
   })),
   setModalData: (data) => set({ modalData: data }),
-
-  updateBanner: { show: false, version: '', url: '', notes: '', mandatory: false },
-  setUpdateBanner: (banner) => set({ updateBanner: banner }),
-  dismissUpdateBanner: () => set((state) => ({ updateBanner: { ...state.updateBanner, show: false } })),
 }));

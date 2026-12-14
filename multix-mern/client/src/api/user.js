@@ -10,7 +10,6 @@ export const userApi = {
 
   accounts: () => api.get('/accounts'),
   createAccount: (payload) => api.post('/accounts', payload),
-  updateAccount: (id, payload) => api.patch(`/accounts/${id}`, payload),
   deleteAccount: (id) => api.delete(`/accounts/${id}`),
 
   subscription: () => api.get('/subscription'),

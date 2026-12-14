@@ -24,6 +24,7 @@ import { ok, created, paginated } from '../utils/response.js';
 import { ADMIN_ACCESS_COOKIE, refreshCookieOptions, clearCookieOptions } from '../utils/tokens.js';
 import { audit } from '../utils/audit.js';
 import { publicUser } from './authController.js';
+import { toWebAccounts } from '../utils/accountView.js';
 
 export async function adminLogin(req, res) {
   const { user, accessToken, refreshToken } = await loginUser({
@@ -54,19 +55,117 @@ export async function getStats(_req, res) {
   return ok(res, await adminStats());
 }
 
+function resolveDurationDays(code) {
+  const value = Number(code.durationDays ?? code.duration ?? code.days);
+  return Number.isFinite(value) && value > 0 ? value : 30;
+}
+
+function resolveRedeemedAt(code) {
+  return code.usedAt || code.redeemedAt || code.updatedAt || null;
+}
+
+function attachRedeemedCodes(items, codes) {
+  const sorted = [...codes].sort(
+    (a, b) => new Date(resolveRedeemedAt(b) || 0) - new Date(resolveRedeemedAt(a) || 0)
+  );
+  const byUser = new Map();
+  for (const code of sorted) {
+    const key = String(code.usedBy);
+    if (!byUser.has(key)) byUser.set(key, []);
+    byUser.get(key).push({
+      code: code.code,
+      plan: code.planSlug || code.plan || 'basic',
+      durationDays: resolveDurationDays(code),
+      redeemedAt: resolveRedeemedAt(code),
+    });
+  }
+  return items.map((item) => {
+    const redeemed = byUser.get(String(item._id)) || [];
+    return {
+      ...item,
+      inviteCode: redeemed.length > 0 ? redeemed[0].code : null,
+      latestInviteCode: redeemed.length > 0 ? redeemed[0] : null,
+      inviteCodes: redeemed,
+    };
+  });
+}
+
 export async function listUsers(req, res) {
   const { page, limit, skip } = parsePagination(req.query);
   const filter = { role: 'user' };
   if (req.query.plan) filter.planSlug = req.query.plan;
   if (req.query.search) {
     const rx = new RegExp(escapeRegex(req.query.search), 'i');
-    filter.$or = [{ username: rx }, { email: rx }, { inviteCode: rx }];
+    const redeemedUserIds = await InviteCode.find({
+      code: rx,
+      usedBy: { $ne: null },
+    }).distinct('usedBy');
+    filter.$or = [
+      { username: rx },
+      { email: rx },
+      { inviteCode: rx },
+      { _id: { $in: redeemedUserIds } },
+    ];
   }
   const [items, total] = await Promise.all([
     User.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
     User.countDocuments(filter),
   ]);
-  return paginated(res, items, { page, limit, total });
+
+  const userIds = items.map((item) => item._id);
+  const codes = userIds.length
+    ? await InviteCode.find({ usedBy: { $in: userIds } })
+        .sort({ usedAt: -1, updatedAt: -1 })
+        .select(
+          'code planSlug plan durationDays duration days usedAt redeemedAt usedBy updatedAt'
+        )
+        .lean()
+    : [];
+
+  return paginated(res, attachRedeemedCodes(items, codes), { page, limit, total });
+}
+
+const DAY_MS = 86400000;
+
+function isFreePlanSlug(slug) {
+  return slug === 'basic' || slug === 'free';
+}
+
+function resolveSubscriptionExpiry(user, req, targetPlanSlug, previousPlanSlug) {
+  const nowMs = Date.now();
+
+  // Downgrading to a free plan always clears any paid expiry.
+  if (isFreePlanSlug(targetPlanSlug)) return null;
+
+  // Explicit lifetime/unlimited flag wins over every other input.
+  if (req.body.lifetime === true) return null;
+
+  const hasExplicitExpiry =
+    req.body.subscriptionExpiresAt !== undefined || req.body.expiresAt !== undefined;
+  if (hasExplicitExpiry) {
+    const value =
+      req.body.subscriptionExpiresAt !== undefined
+        ? req.body.subscriptionExpiresAt
+        : req.body.expiresAt;
+    return value ? new Date(value) : null;
+  }
+
+  if (req.body.durationDays !== undefined) {
+    const activeSamePlan =
+      previousPlanSlug === targetPlanSlug &&
+      user.subscriptionExpiresAt &&
+      user.subscriptionExpiresAt.getTime() > nowMs;
+    const baseMs = activeSamePlan ? user.subscriptionExpiresAt.getTime() : nowMs;
+    return new Date(baseMs + req.body.durationDays * DAY_MS);
+  }
+
+  // Moving a user onto a paid plan without an explicit duration should grant a
+  // finite default instead of silently creating a permanent subscription.
+  if (targetPlanSlug !== previousPlanSlug) {
+    return new Date(nowMs + 30 * DAY_MS);
+  }
+
+  return user.subscriptionExpiresAt;
 }
 
 export async function updateUser(req, res) {
@@ -75,23 +174,32 @@ export async function updateUser(req, res) {
   if (user.role === 'admin' && user._id.equals(req.user._id) && req.body.role === 'user') {
     throw badRequest('You cannot remove your own admin role');
   }
+
+  const previousPlanSlug = user.planSlug;
+  const previousSubscriptionExpiresAt = user.subscriptionExpiresAt;
+
+  let targetPlanSlug = user.planSlug;
   if (req.body.planSlug) {
     const plan = await Plan.findOne({ slug: req.body.planSlug });
     if (!plan) throw badRequest('Plan not found');
-    user.planSlug = plan.slug;
+    targetPlanSlug = plan.slug;
   }
-  if (req.body.subscriptionExpiresAt !== undefined) {
-    user.subscriptionExpiresAt = req.body.subscriptionExpiresAt
-      ? new Date(req.body.subscriptionExpiresAt)
-      : null;
-  }
+
+  user.planSlug = targetPlanSlug;
+  user.subscriptionExpiresAt = resolveSubscriptionExpiry(
+    user,
+    req,
+    targetPlanSlug,
+    previousPlanSlug
+  );
+
   if (req.body.role) user.role = req.body.role;
   if (req.body.emailVerified !== undefined) {
     user.emailVerified = req.body.emailVerified;
     user.emailVerifiedAt = req.body.emailVerified ? new Date() : null;
   }
   if (req.body.locked !== undefined) {
-    user.lockedUntil = req.body.locked ? new Date(Date.now() + 365 * 86400000) : null;
+    user.lockedUntil = req.body.locked ? new Date(Date.now() + 365 * DAY_MS) : null;
     user.failedLoginAttempts = 0;
   }
   await user.save();
@@ -102,7 +210,17 @@ export async function updateUser(req, res) {
     action: 'admin.user_update',
     targetType: 'user',
     targetId: user._id,
-    metadata: req.body,
+    metadata: {
+      ...req.body,
+      previousPlanSlug,
+      planSlug: user.planSlug,
+      previousSubscriptionExpiresAt: previousSubscriptionExpiresAt
+        ? previousSubscriptionExpiresAt.toISOString()
+        : null,
+      subscriptionExpiresAt: user.subscriptionExpiresAt
+        ? user.subscriptionExpiresAt.toISOString()
+        : null,
+    },
   });
   return ok(res, user);
 }
@@ -265,26 +383,49 @@ export async function deleteAd(req, res) {
   return ok(res, { deleted: true });
 }
 
+function feedbackStatusOf(item) {
+  if (item.status === 'new' || item.status === 'read') return item.status;
+  return item.isRead === true ? 'read' : 'new';
+}
+
+function feedbackStatusFilter(status) {
+  if (status === 'read') {
+    return {
+      $or: [{ status: 'read' }, { status: { $nin: ['new', 'read'] }, isRead: true }],
+    };
+  }
+  return {
+    $or: [{ status: 'new' }, { status: { $nin: ['new', 'read'] }, isRead: { $ne: true } }],
+  };
+}
+
 export async function listFeedback(req, res) {
   const { page, limit, skip } = parsePagination(req.query);
   const filter = {};
-  if (req.query.status) filter.status = req.query.status;
+  const and = [];
+  const status = typeof req.query.status === 'string' ? req.query.status.trim().toLowerCase() : '';
+  if (status && status !== 'all') and.push(feedbackStatusFilter(status));
   if (req.query.search) {
     const rx = new RegExp(escapeRegex(req.query.search), 'i');
-    filter.$or = [{ username: rx }, { email: rx }, { message: rx }];
+    and.push({ $or: [{ username: rx }, { email: rx }, { message: rx }] });
   }
+  if (and.length) filter.$and = and;
   const [items, total] = await Promise.all([
     Feedback.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
     Feedback.countDocuments(filter),
   ]);
-  return paginated(res, items, { page, limit, total });
+  return paginated(
+    res,
+    items.map((item) => ({ ...item, status: feedbackStatusOf(item) })),
+    { page, limit, total }
+  );
 }
 
 export async function updateFeedback(req, res) {
   const feedback = await Feedback.findByIdAndUpdate(
     req.params.id,
     { status: req.body.status },
-    { new: true }
+    { new: true, runValidators: true }
   );
   if (!feedback) throw notFound('Feedback not found');
   return ok(res, feedback);
@@ -308,7 +449,7 @@ export async function listAccounts(req, res) {
       .lean(),
     ConnectedAccount.countDocuments(),
   ]);
-  return paginated(res, items, { page, limit, total });
+  return paginated(res, toWebAccounts(items), { page, limit, total });
 }
 
 export async function listReleases(_req, res) {
@@ -338,6 +479,10 @@ export async function createRelease(req, res) {
   req.setTimeout(10 * 60 * 1000);
   const isMultipart = Boolean(req.file);
   let payload = { ...req.body };
+  payload.version = releaseStorage.normalizeSemver(payload.version);
+  if (payload.minSupportedVersion) {
+    payload.minSupportedVersion = releaseStorage.normalizeSemver(payload.minSupportedVersion);
+  }
   let storageType = payload.storageType;
   let storageKey = '';
   let fileSize = payload.fileSize || 0;
@@ -450,7 +595,15 @@ export async function updateRelease(req, res) {
   const release = await Release.findById(req.params.id);
   if (!release) throw notFound('Release not found');
 
+  if (req.body.version !== undefined) {
+    req.body.version = releaseStorage.normalizeSemver(req.body.version);
+  }
+  if (req.body.minSupportedVersion) {
+    req.body.minSupportedVersion = releaseStorage.normalizeSemver(req.body.minSupportedVersion);
+  }
+
   const previousPlatform = release.platform;
+  const previousStatus = release.status;
   const uploading = Boolean(req.file);
   let oldLocalKey = null;
 
@@ -537,7 +690,27 @@ export async function updateRelease(req, res) {
   if (req.body.releasedAt) release.releasedAt = new Date(req.body.releasedAt);
 
   const wantLatest = req.body.isLatest === true || req.body.setAsLatest === true;
-  if (wantLatest) {
+  let shouldPromote = wantLatest;
+  if (!shouldPromote && release.status === 'published' && previousStatus !== 'published') {
+    // Publishing a draft should surface it to desktop update checks, but never
+    // silently roll back to an older version than the current latest release.
+    const currentLatest = await Release.findOne({
+      _id: { $ne: release._id },
+      platform: release.platform,
+      status: 'published',
+      isLatest: true,
+      isActive: { $ne: false },
+    })
+      .select('version')
+      .lean();
+    if (
+      !currentLatest ||
+      releaseStorage.compareSemver(release.version, currentLatest.version) >= 0
+    ) {
+      shouldPromote = true;
+    }
+  }
+  if (shouldPromote) {
     if (release.status !== 'published') release.status = 'published';
     await syncLatest(release._id, release.platform);
     release.isLatest = true;

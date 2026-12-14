@@ -4,10 +4,19 @@
 ============================================================= */
 
 const { z } = require('zod');
-const { shell } = require('electron');
+const { shell, Notification } = require('electron');
+const { isSecureOrLoopbackUrl } = require('../urlSecurity');
+
+function isAllowedExternalUrl(value) {
+  return isSecureOrLoopbackUrl(value);
+}
 
 const OpenExternalBody = z.object({
-  url: z.string().trim().url().refine((u) => u.startsWith('https://'), 'Only https URLs are allowed'),
+  url: z
+    .string()
+    .trim()
+    .url()
+    .refine((u) => isAllowedExternalUrl(u), 'Only HTTPS or loopback HTTP URLs are allowed'),
 });
 
 const CheckUpdatesBody = z.object({
@@ -15,14 +24,10 @@ const CheckUpdatesBody = z.object({
   currentVersion: z.string().optional(),
 });
 
-function isAllowedUrl(url) {
-  try {
-    const u = new URL(url);
-    return u.protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
+const NotifyUpdateBody = z.object({
+  version: z.string().trim().min(1),
+  url: z.string().trim().optional(),
+});
 
 function register(ipcMain, wrap, { apiClient, sessionStore, config, webviewPreloadUrl }) {
   const channels = [];
@@ -46,11 +51,33 @@ function register(ipcMain, wrap, { apiClient, sessionStore, config, webviewPrelo
   channels.push('system:check-updates');
 
   ipcMain.handle(
+    'system:notify-update',
+    wrap(async (raw = {}) => {
+      const parsed = NotifyUpdateBody.parse(raw);
+      if (!Notification.isSupported()) {
+        return { success: false, error: 'Native notifications are not supported', code: 'NOT_SUPPORTED' };
+      }
+      const notification = new Notification({
+        title: 'MultiX Update',
+        body: `MultiX v${parsed.version} is available`,
+      });
+      if (parsed.url && isAllowedExternalUrl(parsed.url)) {
+        notification.on('click', () => {
+          void shell.openExternal(parsed.url);
+        });
+      }
+      notification.show();
+      return { success: true };
+    })
+  );
+  channels.push('system:notify-update');
+
+  ipcMain.handle(
     'system:open-external',
     wrap(async (raw = {}) => {
       const parsed = OpenExternalBody.parse(raw);
-      if (!isAllowedUrl(parsed.url)) {
-        return { success: false, error: 'Only https URLs may be opened externally', code: 'URL_NOT_ALLOWED' };
+      if (!isAllowedExternalUrl(parsed.url)) {
+        return { success: false, error: 'Only HTTPS or loopback HTTP URLs may be opened externally', code: 'URL_NOT_ALLOWED' };
       }
       await shell.openExternal(parsed.url);
       return { success: true };

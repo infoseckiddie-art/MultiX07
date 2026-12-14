@@ -4,12 +4,11 @@
    announcements, channels and release notes.
 ============================================================= */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Activity, ArrowUpRight, CalendarDays, Code2, Crown, Globe2, Layers,
   Lock, Megaphone, Plus, Radio, RefreshCw, ShieldCheck, Sparkles, Store,
 } from 'lucide-react';
-import { useUiStore } from '@renderer/store/useUiStore';
 import { useSystemStore } from '@renderer/store/useSystemStore';
 import { PLATFORMS, PLATFORM_IDS } from '@renderer/config/platforms';
 import PlatformIcon from '@renderer/components/ui/PlatformIcon';
@@ -48,14 +47,11 @@ function openExternal(url) {
 }
 
 export default function DashboardView({ user, accounts, onQuickAdd, isPro }) {
-  const setUpdateBanner = useUiStore((state) => state.setUpdateBanner);
   const appInfo = useSystemStore((state) => state.appInfo);
-  const loadAppInfo = useSystemStore((state) => state.loadAppInfo);
   const tor = useSystemStore((state) => state.tor);
   const checkTor = useSystemStore((state) => state.checkTor);
   const [ads, setAds] = useState([]);
   const [adsLoading, setAdsLoading] = useState(true);
-  const updateChecked = useRef(false);
 
   const max = accountLimit(user);
   const total = accounts.length;
@@ -89,37 +85,6 @@ export default function DashboardView({ user, accounts, onQuickAdd, isPro }) {
     load();
     return () => { cancelled = true; };
   }, []);
-
-  useEffect(() => {
-    if (updateChecked.current) return undefined;
-    let cancelled = false;
-    const check = async () => {
-      const info = await loadAppInfo();
-      if (cancelled || updateChecked.current) return;
-      updateChecked.current = true;
-      const platformMap = { win32: 'windows', darwin: 'macos', linux: 'linux' };
-      try {
-        const res = await window.multix?.system?.checkUpdates({
-          platform: platformMap[info?.platform] || 'windows',
-          currentVersion: info?.version || '2.0.0',
-        });
-        if (!cancelled && res && res.success && res.data && res.data.updateAvailable) {
-          const update = res.data;
-          setUpdateBanner({
-            show: true,
-            version: update.latestVersion || '',
-            url: update.downloadUrl || 'https://multix07.com',
-            notes: update.changelog || 'A new MultiX update is available.',
-            mandatory: Boolean(update.isMandatory),
-          });
-        }
-      } catch {
-        // Update checks are best-effort and must never block the dashboard.
-      }
-    };
-    check();
-    return () => { cancelled = true; };
-  }, [loadAppInfo, setUpdateBanner]);
 
   return (
     <div className="h-full overflow-y-auto">

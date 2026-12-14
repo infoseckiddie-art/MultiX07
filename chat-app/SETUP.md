@@ -70,13 +70,15 @@ The main process reads its base URLs from the environment:
 
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
-| `MULTIX_API_URL` | No | `http://localhost:5000/api/v1` | Desktop API base, including `/api/v1`. |
+| `MULTIX_API_URL` | No | Dev: `http://localhost:5000/api/v1`; packaged: `https://multix07.com/api/v1` | Desktop API base, including `/api/v1`. |
 | `MULTIX_ADS_URL` | No | value of `MULTIX_API_URL` | Ads endpoint base. |
 | `MULTIX_UPDATE_URL` | No | value of `MULTIX_API_URL` | Update-check/release base. |
 | `ELECTRON_RENDERER_URL` | No | unset | Set automatically by `electron-vite dev`; the main window loads this dev-server URL when present. Do not set manually unless you know why. |
 | `NODE_ENV` | No | unset outside build tooling | Used by shared code for dev/production behavior. |
 
 Important: there is no `dotenv` loader in this project. A `.env` file is not read by the Electron main process. Put variables in the shell environment before launching, or change the defaults in `src/main/config.js` before building.
+
+The default API base is environment-aware: development uses `http://localhost:5000/api/v1`, while packaged builds use `https://multix07.com/api/v1` (`DEFAULT_PROD_API_URL` in `src/main/config.js`). In production only `https://` is accepted; in development `https://` and loopback `http://` (`localhost` / `127.0.0.1`) are accepted.
 
 Development against a local API:
 
@@ -96,7 +98,7 @@ AppImage:
 MULTIX_API_URL=https://api.example.com/api/v1 ./release/MultiX-2.0.0.AppImage
 ```
 
-These values are read at runtime and are not baked into the bundle. Restart the app after changing them. If you edit `src/main/config.js`, rebuild the app.
+These values are read at runtime. Restart the app after changing them. CI/release builds may also set `MULTIX_API_URL` when running `npm run build`; electron-vite injects it as a build-time fallback (runtime env still wins). If you edit `src/main/config.js`, rebuild the app.
 
 Prefer `127.0.0.1` over `localhost` for a local API. `localhost` can resolve to IPv6 `::1` while the API is unreachable there, which looks like an offline server.
 

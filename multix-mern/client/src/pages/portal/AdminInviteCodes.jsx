@@ -24,6 +24,13 @@ function toLocalInput(value) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
 
+const durationPresets = [7, 14, 30, 90, 365];
+
+function durationLabel(days) {
+  const value = Number(days) || 30;
+  return `${value} ${value === 1 ? 'day' : 'days'}`;
+}
+
 const emptyForm = { code: '', planSlug: '', maxDevices: 1, durationDays: 30, expiresAt: '', isUsed: false };
 
 export function AdminInviteCodes() {
@@ -199,7 +206,7 @@ export function AdminInviteCodes() {
                       </div>
                     </td>
                     <td><Badge tone="accent">{code.planSlug}</Badge></td>
-                    <td className="text-sm text-muted">{code.durationDays} days · {code.maxDevices} device(s)</td>
+                    <td className="text-sm text-muted">{durationLabel(code.durationDays)} · {code.maxDevices} device(s)</td>
                     <td className="text-sm text-muted">{code.expiresAt ? formatDate(code.expiresAt) : 'Never'}</td>
                     <td>
                       {code.isUsed ? (
@@ -263,7 +270,30 @@ export function AdminInviteCodes() {
             ))}
           </Select>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Input label="Duration (days)" type="number" min="1" value={form.durationDays} onChange={(e) => setForm({ ...form, durationDays: e.target.value })} />
+            <div>
+              <Input
+                label="Subscription duration (days)"
+                type="number"
+                min="1"
+                max="3650"
+                step="1"
+                value={form.durationDays}
+                onChange={(e) => setForm({ ...form, durationDays: e.target.value })}
+              />
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {durationPresets.map((days) => (
+                  <Button
+                    key={days}
+                    type="button"
+                    size="sm"
+                    variant={Number(form.durationDays) === days ? 'primary' : 'outline'}
+                    onClick={() => setForm({ ...form, durationDays: days })}
+                  >
+                    {days}d
+                  </Button>
+                ))}
+              </div>
+            </div>
             <Input label="Max devices" type="number" min="1" value={form.maxDevices} onChange={(e) => setForm({ ...form, maxDevices: e.target.value })} />
           </div>
           <Input label="Expires at (optional)" type="datetime-local" value={form.expiresAt} onChange={(e) => setForm({ ...form, expiresAt: e.target.value })} />

@@ -11,6 +11,43 @@ function bridge() {
   return typeof window !== 'undefined' ? window.multix : null;
 }
 
+const UPDATE_PLATFORM_MAP = { win32: 'windows', darwin: 'macos', linux: 'linux' };
+const DEFAULT_UPDATE_URL = 'https://multix07.com';
+
+function readStored(key) {
+  try {
+    return localStorage.getItem(key) || '';
+  } catch {
+    return '';
+  }
+}
+
+function writeStored(key, value) {
+  try {
+    localStorage.setItem(key, String(value));
+  } catch {
+    // Best-effort preference persistence.
+  }
+}
+
+function compareVersions(a, b) {
+  const parse = (value) =>
+    String(value || '')
+      .trim()
+      .replace(/^[vV]/, '')
+      .split(/[-+]/, 1)[0]
+      .split('.')
+      .map((part) => Number(part) || 0);
+  const left = parse(a);
+  const right = parse(b);
+  for (let i = 0; i < 3; i += 1) {
+    const l = left[i] || 0;
+    const r = right[i] || 0;
+    if (l !== r) return l < r ? -1 : 1;
+  }
+  return 0;
+}
+
 const EMPTY_TOR = {
   status: 'stopped',
   connected: false,
@@ -43,6 +80,9 @@ export const useSystemStore = create((set, get) => ({
   appInfo: { version: '2.0.0', platform: null, arch: null, loaded: false },
   tor: { ...EMPTY_TOR },
   network: { ...EMPTY_NETWORK },
+  updateInfo: { hasUpdate: false, latestVersion: '', releaseNotes: '', downloadUrl: '', mandatory: false },
+  bannerDismissed: false,
+  updateBanner: { show: false, version: '', url: '', notes: '', mandatory: false },
 
   /* ---------- app info ---------- */
   loadAppInfo: async () => {
@@ -68,6 +108,72 @@ export const useSystemStore = create((set, get) => ({
     set((state) => ({ appInfo: { ...state.appInfo, loaded: true } }));
     return get().appInfo;
   },
+
+  /* ---------- desktop updates ---------- */
+  setUpdateBanner: (banner) => set({ updateBanner: banner }),
+
+  dismissUpdateBanner: () =>
+    set((state) => ({
+      // Session-only dismissal: never persisted, so the banner returns on restart.
+      bannerDismissed: true,
+      updateBanner: { ...state.updateBanner, show: false },
+    })),
+
+  checkForUpdates: async () => {
+    const api = bridge();
+    if (!api || !api.system || !api.system.checkUpdates) return { hasUpdate: false };
+    try {
+      const infoRes = await api.system.appInfo?.();
+      const info = infoRes && infoRes.success && infoRes.data ? infoRes.data : get().appInfo;
+      const platform = UPDATE_PLATFORM_MAP[info.platform] || 'windows';
+      const currentVersion = info.version || get().appInfo.version || '0.0.0';
+      const res = await api.system.checkUpdates({ platform, currentVersion });
+      const update = res && res.success ? res.data : null;
+      if (!update || !(update.hasUpdate ?? update.updateAvailable)) {
+        set((state) => ({
+          updateInfo: { hasUpdate: false, latestVersion: '', releaseNotes: '', downloadUrl: '', mandatory: false },
+          updateBanner: { ...state.updateBanner, show: false },
+        }));
+        return { hasUpdate: false };
+      }
+
+      const version = update.latestVersion || '';
+      const mandatory = Boolean(update.isMandatory);
+      const url = update.downloadUrl || DEFAULT_UPDATE_URL;
+      const notes = update.releaseNotes || update.changelog || 'A new MultiX update is available.';
+
+      // Keep update details available even after the top banner is dismissed.
+      set((state) => ({
+        updateInfo: { hasUpdate: true, latestVersion: version, releaseNotes: notes, downloadUrl: url, mandatory },
+        updateBanner: {
+          ...state.updateBanner,
+          show: mandatory || !state.bannerDismissed,
+          version,
+          url,
+          notes,
+          mandatory,
+        },
+      }));
+
+      // Notify at most once per newly detected version, even across restarts.
+      if (version && compareVersions(version, readStored('multix.notifiedUpdateVersion')) > 0) {
+        writeStored('multix.notifiedUpdateVersion', version);
+        try {
+          await api.system.notifyUpdate?.({ version, url });
+        } catch (err) {
+          console.error('[system] update notification failed:', err);
+        }
+      }
+
+      return update;
+    } catch (err) {
+      console.error('[system] update check failed:', err);
+      return { hasUpdate: false, error: err && err.message ? err.message : 'Update check failed' };
+    }
+  },
+
+  // Kept for callers that used the previous singular name.
+  checkForUpdate: () => get().checkForUpdates(),
 
   /* ---------- live network snapshot ---------- */
   applyNetworkStatus: (snapshot) => {

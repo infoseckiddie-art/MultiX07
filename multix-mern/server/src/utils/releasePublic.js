@@ -1,9 +1,12 @@
 import { Release } from '../models/Release.js';
 import {
   RELEASE_PLATFORMS,
+  compareSemver,
   formatFileSize,
+  normalizePlatform,
   normalizeReleaseNotes,
   normalizeReleaseOs,
+  normalizeSemver,
 } from './releaseStorage.js';
 
 export function toPublicRelease(release) {
@@ -51,24 +54,78 @@ export const LATEST_RELEASE_FILTER = (platform) => ({
   isActive: { $ne: false },
 });
 
+function newestRelease(releases) {
+  return (releases || []).reduce((best, candidate) => {
+    if (!best) return candidate;
+    const cmp = compareSemver(candidate.version, best.version);
+    if (cmp > 0) return candidate;
+    if (cmp < 0) return best;
+    const candidateAt = new Date(
+      candidate.publishedAt || candidate.releasedAt || candidate.createdAt || 0
+    ).getTime();
+    const bestAt = new Date(best.publishedAt || best.releasedAt || best.createdAt || 0).getTime();
+    return candidateAt > bestAt ? candidate : best;
+  }, null);
+}
+
 export async function findLatestRelease(platform = 'windows') {
-  const normalized = String(platform || 'windows').trim().toLowerCase();
+  const normalized = normalizePlatform(platform);
   let release = await Release.findOne(LATEST_RELEASE_FILTER(normalized)).sort({ createdAt: -1 }).lean();
   if (!release) {
-    release = await Release.findOne({
-      platform: normalized,
-      status: 'published',
-      isActive: { $ne: false },
-    })
-      .sort({ releasedAt: -1, createdAt: -1 })
-      .lean();
+    release = newestRelease(
+      await Release.find({
+        platform: normalized,
+        status: 'published',
+        isActive: { $ne: false },
+      }).lean()
+    );
   }
   if (!release) {
-    release = await Release.findOne({ platform: normalized, status: 'published' })
-      .sort({ releasedAt: -1, createdAt: -1 })
-      .lean();
+    release = newestRelease(
+      await Release.find({ platform: normalized, status: 'published' }).lean()
+    );
   }
   return release;
+}
+
+// Builds the desktop update-check payload from the resolved latest release.
+// `hasUpdate` is the canonical field; `updateAvailable` is kept for older
+// clients that already consume it.
+export function buildReleaseUpdate(latest, { platform, currentVersion }) {
+  const latestVersion = normalizeSemver(latest.version);
+  const updateAvailable = compareSemver(currentVersion, latestVersion) < 0;
+  const mandatory =
+    Boolean(latest.isMandatory) ||
+    (latest.minSupportedVersion
+      ? compareSemver(currentVersion, latest.minSupportedVersion) < 0
+      : false);
+  const storedNotes = normalizeReleaseNotes(latest.releaseNotes);
+  const releaseNotes = (
+    storedNotes.length
+      ? storedNotes
+      : normalizeReleaseNotes(latest.changelog || latest.notesMarkdown)
+  ).join('\n');
+
+  return {
+    hasUpdate: updateAvailable,
+    updateAvailable,
+    currentVersion,
+    latestVersion,
+    releaseId: latest._id ? String(latest._id) : null,
+    releaseNotes,
+    title: latest.title || '',
+    installerType: latest.installerType,
+    isMandatory: mandatory,
+    minSupportedVersion: latest.minSupportedVersion || null,
+    downloadUrl: updateAvailable
+      ? `/api/v1/releases/latest/download?platform=${encodeURIComponent(platform)}`
+      : null,
+    downloadFileName: latest.downloadFileName || latest.fileName || '',
+    fileSize: latest.fileSize || 0,
+    sha256: latest.sha256 || '',
+    changelog: latest.changelog || '',
+    publishedAt: latest.publishedAt || latest.releasedAt || null,
+  };
 }
 
 export async function getLatestReleaseGroups() {

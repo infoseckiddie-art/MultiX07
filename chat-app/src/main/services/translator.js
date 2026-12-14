@@ -19,6 +19,7 @@
 
 const { app, net } = require('electron');
 const nodeNet = require('node:net');
+const { isSecureOrLoopbackUrl } = require('../urlSecurity');
 
 const GOOGLE_BASE = 'https://translate.googleapis.com/translate_a/single';
 const MYMEMORY_BASE = 'https://api.mymemory.translated.net/get';
@@ -235,8 +236,10 @@ function validateByokBaseUrl(value) {
     throw error;
   }
 
-  if (url.protocol !== 'https:') {
-    const error = new Error('BYOK base URL must use https://');
+  if (!isSecureOrLoopbackUrl(url.href)) {
+    const error = new Error(
+      'BYOK base URL must use https:// (http:// is allowed only for localhost/127.0.0.1)'
+    );
     error.code = 'BYOK_INVALID_BASE_URL';
     throw error;
   }

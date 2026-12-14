@@ -16,11 +16,12 @@ export async function redeem(req, res) {
     action: 'subscription.redeem',
     targetType: 'invite_code',
     targetId: result.invite._id,
-    metadata: { planSlug: result.plan.slug, durationMonths: req.body.durationMonths },
+    metadata: { planSlug: result.plan.slug, durationDays: result.invite.durationDays },
   });
   return ok(res, {
     user: publicUser(result.user),
     plan: result.plan,
+    subscriptionExpiresAt: result.user.subscriptionExpiresAt,
     expiresAt: result.user.subscriptionExpiresAt,
   });
 }

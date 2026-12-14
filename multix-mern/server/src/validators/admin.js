@@ -19,14 +19,24 @@ export const adminUserQuerySchema = pageQuerySchema.extend({
   plan: z.string().trim().max(50).optional().default(''),
 });
 
+const feedbackStatusFilter = z.preprocess((value) => {
+  if (value === undefined || value === null) return undefined;
+  const normalized = String(value).trim().toLowerCase();
+  if (normalized === '' || normalized === 'all') return undefined;
+  return normalized;
+}, z.enum(['new', 'read']).optional());
+
 export const adminFeedbackQuerySchema = pageQuerySchema.extend({
-  status: z.enum(['new', 'read']).optional(),
+  status: feedbackStatusFilter,
 });
 
 export const adminUserUpdateSchema = z
   .object({
     planSlug: z.string().trim().max(50).optional(),
     subscriptionExpiresAt: z.union([z.string().datetime(), z.null()]).optional(),
+    expiresAt: z.union([z.string().datetime(), z.null()]).optional(),
+    durationDays: z.coerce.number().int().min(1).max(3650).optional(),
+    lifetime: z.boolean().optional(),
     role: z.enum(['user', 'admin']).optional(),
     emailVerified: z.boolean().optional(),
     locked: z.boolean().optional(),
@@ -96,7 +106,7 @@ const boolField = z.preprocess((value) => {
   return value;
 }, z.boolean());
 
-const semverField = z.string().trim().refine((value) => /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(value), 'Invalid SemVer version');
+const semverField = z.string().trim().refine((value) => /^[vV]?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(value), 'Invalid SemVer version');
 
 function isBlockedExternalHost(hostname) {
   const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
@@ -172,7 +182,7 @@ export const releaseBodySchema = z
     isLatest: boolField.optional().default(false),
     isActive: boolField.optional(),
     isMandatory: boolField.optional().default(false),
-    minSupportedVersion: z.string().trim().refine((v) => v === '' || /^\d+\.\d+\.\d+/.test(v), 'Invalid SemVer').optional().default(''),
+    minSupportedVersion: z.string().trim().refine((v) => v === '' || /^[vV]?\d+\.\d+\.\d+/.test(v), 'Invalid SemVer').optional().default(''),
     publishNow: boolField.optional().default(false),
     setAsLatest: boolField.optional().default(false),
   })
