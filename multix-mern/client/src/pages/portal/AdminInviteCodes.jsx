@@ -31,7 +31,7 @@ function durationLabel(days) {
   return `${value} ${value === 1 ? 'day' : 'days'}`;
 }
 
-const emptyForm = { code: '', planSlug: '', maxDevices: 1, durationDays: 30, expiresAt: '', isUsed: false };
+const emptyForm = { code: '', planSlug: 'pro', maxDevices: 1, durationDays: 30, expiresAt: '', isUsed: false };
 
 export function AdminInviteCodes() {
   const toast = useToast();
@@ -82,7 +82,7 @@ export function AdminInviteCodes() {
 
   const openCreate = () => {
     setEditing(null);
-    setForm({ ...emptyForm, planSlug: plansQuery.data?.[0]?.slug || '' });
+    setForm({ ...emptyForm, planSlug: 'pro' });
     setError('');
     setOpen(true);
   };
@@ -135,11 +135,11 @@ export function AdminInviteCodes() {
     <div>
       <PageHeader
         eyebrow="Subscriptions"
-        title="Invite codes"
-        description="Create single-use codes, assign a plan and control duration and expiry."
+        title="Pro redeem codes"
+        description="Create single-use codes that upgrade users to Pro. Set the duration, device limit and optional claim deadline."
         actions={
           <Button onClick={openCreate}>
-            <Plus className="h-4 w-4" /> New code
+            <Plus className="h-4 w-4" /> New Pro code
           </Button>
         }
       />
@@ -205,7 +205,7 @@ export function AdminInviteCodes() {
                         </button>
                       </div>
                     </td>
-                    <td><Badge tone="accent">{code.planSlug}</Badge></td>
+                    <td><Badge tone="accent">{code.planSlug === 'pro' ? 'Pro' : code.planSlug}</Badge></td>
                     <td className="text-sm text-muted">{durationLabel(code.durationDays)} · {code.maxDevices} device(s)</td>
                     <td className="text-sm text-muted">{code.expiresAt ? formatDate(code.expiresAt) : 'Never'}</td>
                     <td>
@@ -245,7 +245,7 @@ export function AdminInviteCodes() {
       <Modal
         open={open}
         onClose={() => setOpen(false)}
-        title={editing ? 'Edit invite code' : 'New invite code'}
+        title={editing ? 'Edit Pro redeem code' : 'New Pro redeem code'}
         footer={
           <>
             <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
@@ -263,12 +263,17 @@ export function AdminInviteCodes() {
             disabled={Boolean(editing)}
             placeholder="ABCD1234EFGH"
           />
-          <Select label="Plan" value={form.planSlug} onChange={(e) => setForm({ ...form, planSlug: e.target.value })}>
-            <option value="">Select a plan</option>
-            {(plansQuery.data || []).map((item) => (
-              <option key={item.slug} value={item.slug}>{item.title}</option>
-            ))}
-          </Select>
+          <div>
+            <span className="label">Plan</span>
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-elevated/60 px-3 py-2.5">
+              <Badge tone="accent">{form.planSlug === 'pro' ? 'Pro' : `${form.planSlug} (legacy)`}</Badge>
+              <span className="text-xs text-muted">
+                {form.planSlug === 'pro'
+                  ? 'Redeem codes upgrade users to Pro. Basic stays free by default.'
+                  : 'This existing code keeps its original plan.'}
+              </span>
+            </div>
+          </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
               <Input

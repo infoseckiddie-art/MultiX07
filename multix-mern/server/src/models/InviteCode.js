@@ -3,7 +3,7 @@ import mongoose from 'mongoose';
 const inviteCodeSchema = new mongoose.Schema(
   {
     code: { type: String, required: true, unique: true, uppercase: true, trim: true },
-    planSlug: { type: String, required: true, index: true },
+    planSlug: { type: String, required: true, default: 'pro', index: true },
     maxDevices: { type: Number, default: 1 },
     durationDays: { type: Number, default: 30, min: 1, max: 3650 },
     isUsed: { type: Boolean, default: false, index: true },

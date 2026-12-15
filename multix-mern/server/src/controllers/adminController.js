@@ -19,30 +19,57 @@ import { revokeAllSessions } from '../services/sessionService.js';
 import { adminStats } from '../services/statsService.js';
 import { generateInviteCode } from '../utils/ids.js';
 import { parsePagination, escapeRegex } from '../utils/pagination.js';
-import { badRequest, conflict, notFound } from '../utils/AppError.js';
+import { badRequest, conflict, notFound, unauthorized } from '../utils/AppError.js';
 import { ok, created, paginated } from '../utils/response.js';
-import { ADMIN_ACCESS_COOKIE, refreshCookieOptions, clearCookieOptions } from '../utils/tokens.js';
+import {
+  ACCESS_COOKIE,
+  ADMIN_ACCESS_COOKIE,
+  cookieNameForRole,
+  refreshCookieOptions,
+  clearCookieOptions,
+} from '../utils/tokens.js';
 import { audit } from '../utils/audit.js';
 import { publicUser } from './authController.js';
 import { toWebAccounts } from '../utils/accountView.js';
 
 export async function adminLogin(req, res) {
-  const { user, accessToken, refreshToken } = await loginUser({
+  const { user, accessToken, refreshToken, cookieName } = await loginUser({
     email: req.body.email,
     password: req.body.password,
     req,
     requireAdmin: true,
   });
-  res.cookie(ADMIN_ACCESS_COOKIE, refreshToken, refreshCookieOptions());
+  res.cookie(cookieName, refreshToken, refreshCookieOptions());
   await audit(req, { action: 'admin.login', targetType: 'user', targetId: user._id, actorRole: 'admin' });
   return ok(res, { user: publicUser(user), accessToken });
 }
 
 export async function adminRefresh(req, res) {
-  const token = req.cookies?.[ADMIN_ACCESS_COOKIE];
-  const result = await refreshSession({ token, req, requireAdmin: true });
-  res.cookie(ADMIN_ACCESS_COOKIE, result.refreshToken, refreshCookieOptions());
-  return ok(res, { user: publicUser(result.user), accessToken: result.accessToken });
+  const cookies = req.cookies || {};
+  const candidates = [
+    { name: ADMIN_ACCESS_COOKIE, token: cookies[ADMIN_ACCESS_COOKIE] },
+    { name: ACCESS_COOKIE, token: cookies[ACCESS_COOKIE] },
+  ];
+
+  let lastError;
+  for (const { token } of candidates) {
+    if (!token) continue;
+    try {
+      const result = await refreshSession({ token, req, requireAdmin: true });
+      const activeCookies = new Set([cookieNameForRole(result.user.role)]);
+      for (const candidate of candidates) {
+        if (candidate.token) activeCookies.add(candidate.name);
+      }
+      for (const cookieName of activeCookies) {
+        res.cookie(cookieName, result.refreshToken, refreshCookieOptions());
+      }
+      return ok(res, { user: publicUser(result.user), accessToken: result.accessToken });
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  throw lastError || unauthorized('Session expired. Please sign in again.');
 }
 
 export async function adminLogout(req, res) {
@@ -90,7 +117,19 @@ function attachRedeemedCodes(items, codes) {
   });
 }
 
+async function downgradeExpiredSubscriptions() {
+  await User.updateMany(
+    {
+      role: 'user',
+      planSlug: { $nin: ['basic', 'free'] },
+      subscriptionExpiresAt: { $ne: null, $lte: new Date() },
+    },
+    { $set: { planSlug: 'basic', subscriptionExpiresAt: null } }
+  );
+}
+
 export async function listUsers(req, res) {
+  await downgradeExpiredSubscriptions();
   const { page, limit, skip } = parsePagination(req.query);
   const filter = { role: 'user' };
   if (req.query.plan) filter.planSlug = req.query.plan;
@@ -296,7 +335,11 @@ export async function listInviteCodes(req, res) {
 }
 
 export async function createInviteCode(req, res) {
-  const plan = await Plan.findOne({ slug: req.body.planSlug });
+  const planSlug = req.body.planSlug || 'pro';
+  if (planSlug !== 'pro') {
+    throw badRequest('Redeem codes can only grant the Pro plan. Basic is free by default.');
+  }
+  const plan = await Plan.findOne({ slug: 'pro' });
   if (!plan) throw badRequest('Plan not found');
 
   let code = req.body.code;
@@ -330,6 +373,13 @@ export async function createInviteCode(req, res) {
 export async function updateInviteCode(req, res) {
   const invite = await InviteCode.findById(req.params.id);
   if (!invite) throw notFound('Invite code not found');
+  if (
+    req.body.planSlug !== undefined &&
+    req.body.planSlug !== invite.planSlug &&
+    req.body.planSlug !== 'pro'
+  ) {
+    throw badRequest('Redeem codes can only grant the Pro plan. Basic is free by default.');
+  }
   for (const key of ['planSlug', 'maxDevices', 'durationDays', 'isUsed']) {
     if (req.body[key] !== undefined) invite[key] = req.body[key];
   }

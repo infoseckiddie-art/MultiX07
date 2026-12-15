@@ -5,6 +5,37 @@ import { ADMIN_PATH } from '../config.js';
 
 const AuthContext = createContext(null);
 
+let initialRestorePromise = null;
+
+async function tryRefresh(refresh) {
+  try {
+    const { data } = await refresh();
+    return data?.data || null;
+  } catch {
+    return null;
+  }
+}
+
+function restoreSession(isAdminRoute) {
+  if (isAdminRoute) {
+    return tryRefresh(() => adminAuthApi.refresh()).then(
+      (session) => session || tryRefresh(() => authApi.refresh())
+    );
+  }
+  return tryRefresh(() => authApi.refresh()).then(
+    (session) => session || tryRefresh(() => adminAuthApi.refresh())
+  );
+}
+
+function getInitialRestore(isAdminRoute) {
+  if (!initialRestorePromise) {
+    initialRestorePromise = restoreSession(isAdminRoute).finally(() => {
+      initialRestorePromise = null;
+    });
+  }
+  return initialRestorePromise;
+}
+
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [initializing, setInitializing] = useState(true);
@@ -25,19 +56,10 @@ export function AuthProvider({ children }) {
     const isAdminRoute = window.location.pathname.startsWith(ADMIN_PATH);
     (async () => {
       try {
-        const { data } = await authApi.refresh();
-        if (active) applySession(data.data);
-      } catch {
-        if (isAdminRoute) {
-          try {
-            const { data } = await adminAuthApi.refresh();
-            if (active) applySession(data.data);
-            return;
-          } catch {
-            // fall through
-          }
-        }
-        if (active) clearSession();
+        const session = await getInitialRestore(isAdminRoute);
+        if (!active) return;
+        if (session) applySession(session);
+        else clearSession();
       } finally {
         if (active) setInitializing(false);
       }

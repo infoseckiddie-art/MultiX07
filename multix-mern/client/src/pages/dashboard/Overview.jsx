@@ -50,7 +50,7 @@ export function Overview() {
   const copyCode = async () => {
     try {
       await navigator.clipboard.writeText(user?.inviteCode || '');
-      toast.success('Invitation code copied');
+      toast.success('Access key copied');
     } catch {
       toast.error('Could not copy. Select the code manually.');
     }
@@ -61,7 +61,7 @@ export function Overview() {
       <PageHeader
         eyebrow="Dashboard"
         title={`Hello, ${user?.username || 'there'}`}
-        description="Your plan, invitation code and workspace usage at a glance."
+        description="Your plan, chat access key and workspace usage at a glance."
         actions={
           <Link to="/app/accounts" className="btn-primary">
             <UsersRound className="h-4 w-4" /> Manage accounts
@@ -95,9 +95,9 @@ export function Overview() {
           tone="warning"
         />
         <StatCard
-          label="Invitation code"
+          label="Chat access key"
           value={<span className="text-lg tracking-wider">{user?.inviteCode || '—'}</span>}
-          hint="Use this in the desktop app"
+          hint="Use this to sign in to the desktop app"
           icon={KeyRound}
         />
       </div>
@@ -141,7 +141,7 @@ export function Overview() {
                 <p className="mt-2 text-sm font-medium text-ink">
                   {meta?.max === 0 ? 'Unlimited accounts' : `${meta?.max ?? 3} accounts per platform`}
                 </p>
-                <p className="mt-1 text-xs text-muted">Upgrade any time with an invite code.</p>
+                <p className="mt-1 text-xs text-muted">Upgrade any time with a Pro redeem code.</p>
               </div>
             </div>
           )}
@@ -157,20 +157,21 @@ export function Overview() {
         </Card>
 
         <Card>
-          <h2 className="text-base font-semibold text-ink">Your invitation code</h2>
+          <h2 className="text-base font-semibold text-ink">Your chat access key</h2>
           <p className="mt-1 text-sm text-muted">
-            Keep it private. Use it once in the desktop client to activate your plan.
+            Keep it private. Use it to sign in to the desktop app. It is separate from Pro redeem
+            codes.
           </p>
           <div className="mt-4 flex items-center justify-between gap-2 rounded-xl border border-line bg-elevated/70 px-3 py-3">
             <code className="text-sm font-semibold tracking-[0.18em] text-ink">
               {user?.inviteCode || '—'}
             </code>
-            <button type="button" onClick={copyCode} className="btn-ghost p-2" aria-label="Copy invitation code">
+            <button type="button" onClick={copyCode} className="btn-ghost p-2" aria-label="Copy access key">
               <Copy className="h-4 w-4" />
             </button>
           </div>
           <ul className="mt-4 space-y-2 text-xs text-muted">
-            <li className="flex items-center gap-2"><Check className="h-3.5 w-3.5 text-success" /> One code per account</li>
+            <li className="flex items-center gap-2"><Check className="h-3.5 w-3.5 text-success" /> One access key per account</li>
             <li className="flex items-center gap-2"><Check className="h-3.5 w-3.5 text-success" /> Never share it publicly</li>
             <li className="flex items-center gap-2"><Check className="h-3.5 w-3.5 text-success" /> Plan changes sync automatically</li>
           </ul>

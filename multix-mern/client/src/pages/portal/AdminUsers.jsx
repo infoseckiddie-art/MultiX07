@@ -42,7 +42,7 @@ function inviteCodeLabel(item) {
 
 function InviteCodeCell({ user, copied, onCopy, onShowHistory }) {
   const codes = user.inviteCodes || [];
-  const latest = user.latestInviteCode || codes[0] || (user.inviteCode ? { code: user.inviteCode } : null);
+  const latest = user.latestInviteCode || codes[0] || null;
   if (!latest) return <span className="text-sm text-muted">—</span>;
 
   const previousCount = codes.length > 1 ? codes.length - 1 : 0;
@@ -272,7 +272,7 @@ export function AdminUsers() {
                     <td>
                       <InviteCodeCell
                         user={user}
-                        copied={copiedCode === user.inviteCode}
+                        copied={copiedCode === (user.latestInviteCode?.code || user.inviteCodes?.[0]?.code)}
                         onCopy={copyInviteCode}
                         onShowHistory={setHistoryUser}
                       />

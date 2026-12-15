@@ -31,7 +31,7 @@ export function Payment() {
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(inviteCode);
-      toast.success('Invitation code copied');
+      toast.success('Pro code copied');
     } catch {
       toast.error('Could not copy');
     }
@@ -74,7 +74,7 @@ export function Payment() {
               </dd>
             </div>
             <div className="flex items-center justify-between py-3">
-              <dt className="text-muted">Invitation code</dt>
+              <dt className="text-muted">Pro redeem code</dt>
               <dd className="flex items-center gap-2 font-mono font-semibold tracking-wider text-ink">
                 {inviteCode || '—'}
                 {inviteCode ? (
@@ -119,13 +119,13 @@ export function Payment() {
             </h3>
             <p className="mt-2 text-sm leading-6 text-muted">
               Only send payment to the official Telegram account shown here. Never share your
-              password or email code. Keep your invitation code private.
+              password or email code. Keep your Pro redeem code private.
             </p>
           </Card>
           <Card variant="elevated">
             <h3 className="text-sm font-semibold text-ink">Need help?</h3>
             <p className="mt-1 text-sm text-muted">
-              Send the plan name, duration and invitation code to support so we can match your
+              Send the plan name, duration and Pro redeem code to support so we can match your
               payment quickly.
             </p>
             {!isLoading && contact ? (

@@ -39,7 +39,7 @@ export function Subscription() {
       updateUser(result.user);
       queryClient.invalidateQueries({ queryKey: ['subscription'] });
       queryClient.invalidateQueries({ queryKey: ['accounts'] });
-      toast.success('Invitation code redeemed successfully');
+      toast.success('Pro code redeemed successfully');
       setRedeemed({
         plan: result.plan,
         expiresAt: result.subscriptionExpiresAt || result.expiresAt,
@@ -65,7 +65,7 @@ export function Subscription() {
     event.preventDefault();
     setError('');
     if (!/^[A-Za-z0-9]{8,32}$/.test(code.trim())) {
-      setError('Invite codes are 8-32 letters and numbers');
+      setError('Redeem codes are 8-32 letters and numbers');
       return;
     }
     redeem.mutate();
@@ -76,10 +76,10 @@ export function Subscription() {
       <PageHeader
         eyebrow="Billing"
         title="Subscription"
-        description="View your current plan, redeem an invitation code and coordinate payment on Telegram."
+        description="View your current plan, redeem a Pro code and coordinate payment on Telegram."
         actions={
           <Button onClick={openRedeem}>
-            <Ticket className="h-4 w-4" /> Redeem code
+            <Ticket className="h-4 w-4" /> Redeem Pro code
           </Button>
         }
       />
@@ -138,8 +138,8 @@ export function Subscription() {
             <Send className="h-4 w-4 text-accent" /> Need a code?
           </h2>
           <p className="mt-2 text-sm leading-6 text-muted">
-            Invitation codes are issued by the team. Message us on Telegram, choose a plan and we
-            will send you a single-use code.
+            Basic is free forever and never needs a code. Pro codes are issued by the team when you
+            are ready to upgrade. Message us on Telegram to get a single-use Pro code.
           </p>
           {contact?.telegramUrl ? (
             <a href={contact.telegramUrl} target="_blank" rel="noreferrer" className="btn-primary mt-4 w-full">
@@ -202,8 +202,8 @@ export function Subscription() {
       <Modal
         open={open}
         onClose={closeRedeem}
-        title="Redeem invitation code"
-        description="Codes are single-use and must match the plan they were issued for."
+        title="Redeem Pro code"
+        description="Pro codes upgrade or extend your Pro plan. Basic access is free and never requires a code."
         footer={
           redeemed ? (
             <Button onClick={closeRedeem}>Done</Button>
@@ -213,7 +213,7 @@ export function Subscription() {
                 Cancel
               </Button>
               <Button type="submit" form="redeem-form" loading={redeem.isPending}>
-                Redeem code
+                Redeem Pro code
               </Button>
             </>
           )
@@ -222,7 +222,7 @@ export function Subscription() {
         {redeemed ? (
           <div className="space-y-3 rounded-xl border border-success/30 bg-success/10 p-4">
             <p className="flex items-center gap-2 text-sm font-semibold text-ink">
-              <Check className="h-4 w-4 text-success" /> Invitation code redeemed
+              <Check className="h-4 w-4 text-success" /> Pro code redeemed
             </p>
             <p className="text-sm text-muted">
               Your <span className="font-semibold text-ink">{redeemed.plan?.title || 'Pro'}</span>{' '}
@@ -239,7 +239,7 @@ export function Subscription() {
         ) : (
           <form id="redeem-form" onSubmit={submit} className="space-y-4">
             <Input
-              label="Invitation code"
+              label="Pro redeem code"
               placeholder="ABCD1234EFGH"
               value={code}
               onChange={(event) => setCode(event.target.value.toUpperCase())}

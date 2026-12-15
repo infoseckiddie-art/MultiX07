@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { emailSchema, objectIdSchema, pageQuerySchema } from './common.js';
+import { badRequest } from '../utils/AppError.js';
 
 export const feedbackBodySchema = z
   .object({
@@ -68,6 +69,24 @@ export const planBodySchema = z
   })
   .strict();
 
+const proRedeemPlanSlugSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(50)
+  .optional()
+  .default('pro')
+  .transform((value) => value.toLowerCase())
+  .refine((value) => {
+    if (value === 'basic' || value === 'free') {
+      throw badRequest('Basic is free by default. Redeem codes can only upgrade users to Pro.');
+    }
+    if (value !== 'pro') {
+      throw badRequest('Redeem codes can only grant the Pro plan.');
+    }
+    return true;
+  });
+
 export const inviteCodeBodySchema = z
   .object({
     code: z
@@ -78,7 +97,7 @@ export const inviteCodeBodySchema = z
       .regex(/^[A-Za-z0-9]+$/)
       .transform((value) => value.toUpperCase())
       .optional(),
-    planSlug: z.string().trim().min(1).max(50),
+    planSlug: proRedeemPlanSlugSchema,
     maxDevices: z.coerce.number().int().min(1).optional().default(1),
     durationDays: z.coerce.number().int().min(1).max(3650).optional().default(30),
     expiresAt: z.union([z.string().datetime(), z.null()]).optional(),

@@ -7,11 +7,12 @@ import {
   ensurePlan,
 } from '../services/authService.js';
 import { requestOtp, verifyOtp, signPurposeToken, verifyPurposeToken } from '../services/otpService.js';
-import { badRequest } from '../utils/AppError.js';
+import { badRequest, unauthorized } from '../utils/AppError.js';
 import { ok, created } from '../utils/response.js';
 import {
   ACCESS_COOKIE,
   ADMIN_ACCESS_COOKIE,
+  cookieNameForRole,
   refreshCookieOptions,
   clearCookieOptions,
 } from '../utils/tokens.js';
@@ -56,32 +57,53 @@ export async function verifyRegisterOtp(req, res) {
 
 export async function register(req, res) {
   const user = await registerUser(req.body);
-  const { session, accessToken, refreshToken } = await loginUser({
+  const { session, accessToken, refreshToken, cookieName } = await loginUser({
     email: user.email,
     password: req.body.password,
     req,
   });
-  res.cookie(ACCESS_COOKIE, refreshToken, refreshCookieOptions());
+  res.cookie(cookieName, refreshToken, refreshCookieOptions());
   await audit(req, { action: 'auth.register', targetType: 'user', targetId: user._id });
   return created(res, { user: publicUser(user), accessToken, sessionId: session._id });
 }
 
 export async function login(req, res) {
-  const { user, accessToken, refreshToken } = await loginUser({
+  const { user, accessToken, refreshToken, cookieName } = await loginUser({
     email: req.body.email,
     password: req.body.password,
     req,
   });
-  res.cookie(ACCESS_COOKIE, refreshToken, refreshCookieOptions());
+  res.cookie(cookieName, refreshToken, refreshCookieOptions());
   await audit(req, { action: 'auth.login', targetType: 'user', targetId: user._id });
   return ok(res, { user: publicUser(user), accessToken });
 }
 
 export async function refresh(req, res) {
-  const token = req.cookies?.[ACCESS_COOKIE];
-  const result = await refreshSession({ token, req });
-  res.cookie(ACCESS_COOKIE, result.refreshToken, refreshCookieOptions());
-  return ok(res, { user: publicUser(result.user), accessToken: result.accessToken });
+  const cookies = req.cookies || {};
+  const candidates = [
+    { name: ACCESS_COOKIE, token: cookies[ACCESS_COOKIE] },
+    { name: ADMIN_ACCESS_COOKIE, token: cookies[ADMIN_ACCESS_COOKIE] },
+  ];
+
+  let lastError;
+  for (const { token } of candidates) {
+    if (!token) continue;
+    try {
+      const result = await refreshSession({ token, req });
+      const activeCookies = new Set([cookieNameForRole(result.user.role)]);
+      for (const candidate of candidates) {
+        if (candidate.token) activeCookies.add(candidate.name);
+      }
+      for (const cookieName of activeCookies) {
+        res.cookie(cookieName, result.refreshToken, refreshCookieOptions());
+      }
+      return ok(res, { user: publicUser(result.user), accessToken: result.accessToken });
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  throw lastError || unauthorized('Session expired. Please sign in again.');
 }
 
 export async function logout(req, res) {

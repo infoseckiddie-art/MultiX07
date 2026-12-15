@@ -28,19 +28,34 @@ beforeEach(async () => {
   await mongoose.connection.db.dropDatabase();
 });
 
+async function seedAdmin(overrides = {}) {
+  const passwordHash = await bcrypt.hash('AdminPass123!', 12);
+  return User.create({
+    username: 'admin',
+    email: 'admin@test.local',
+    passwordHash,
+    role: 'admin',
+    inviteCode: generateInviteCode(12),
+    emailVerified: true,
+    emailVerifiedAt: new Date(),
+    planSlug: 'pro',
+    ...overrides,
+  });
+}
+
+async function loginAdminAgent() {
+  await seedAdmin();
+  const agent = request.agent(app);
+  const res = await agent
+    .post(`${prefix}/auth/login`)
+    .send({ email: 'admin@test.local', password: 'AdminPass123!' });
+  expect(res.status).toBe(200);
+  return { agent, login: res.body.data };
+}
+
 describe('admin auth crash regression', () => {
   it('returns 401 JSON on bad credentials and health stays 200', async () => {
-    const passwordHash = await bcrypt.hash('AdminPass123!', 12);
-    await User.create({
-      username: 'admin',
-      email: 'admin@test.local',
-      passwordHash,
-      role: 'admin',
-      inviteCode: generateInviteCode(12),
-      emailVerified: true,
-      emailVerifiedAt: new Date(),
-      planSlug: 'pro',
-    });
+    await seedAdmin();
 
     const res = await request(app)
       .post(`${prefix}/auth/login`)
@@ -51,5 +66,44 @@ describe('admin auth crash regression', () => {
 
     const health = await request(app).get('/api/v1/health');
     expect(health.status).toBe(200);
+  });
+});
+
+describe('admin session restoration', () => {
+  it('returns role admin from /auth/me in the same shape as /auth/login', async () => {
+    const { login } = await loginAdminAgent();
+    expect(login.user.role).toBe('admin');
+
+    const me = await request(app)
+      .get('/api/v1/auth/me')
+      .set('Authorization', `Bearer ${login.accessToken}`);
+
+    expect(me.status).toBe(200);
+    expect(me.body.data.user.role).toBe('admin');
+    expect(me.body.data.user).toMatchObject({
+      id: login.user.id,
+      email: login.user.email,
+      username: login.user.username,
+    });
+  });
+
+  it('restores role admin from the admin refresh cookie', async () => {
+    const { agent } = await loginAdminAgent();
+
+    const res = await agent.post(`${prefix}/auth/refresh`).send({});
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.user.role).toBe('admin');
+    expect(res.body.data.accessToken).toBeTruthy();
+  });
+
+  it('restores role admin from the regular refresh endpoint on full reload', async () => {
+    const { agent } = await loginAdminAgent();
+
+    const res = await agent.post('/api/v1/auth/refresh').send({});
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.user.role).toBe('admin');
+    expect(res.body.data.accessToken).toBeTruthy();
   });
 });

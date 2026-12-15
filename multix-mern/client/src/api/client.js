@@ -11,7 +11,7 @@ export function resolveApiUrl(path) {
 }
 
 let accessToken = null;
-let refreshPromise = null;
+const refreshPromises = new Map();
 
 export function setAccessToken(token) {
   accessToken = token || null;
@@ -58,14 +58,25 @@ function isAdminRequest(url = '') {
   return url.startsWith(ADMIN_API_PREFIX);
 }
 
-async function refreshTokenFor(url) {
-  const endpoint = isAdminRequest(url)
-    ? `${API_ORIGIN}${ADMIN_API_PREFIX}/auth/refresh`
-    : `${API_BASE}/auth/refresh`;
-  const { data } = await axios.post(endpoint, {}, { withCredentials: true });
-  const token = data?.data?.accessToken;
-  if (token) setAccessToken(token);
-  return { token, user: data?.data?.user };
+function refreshTokenFor(url) {
+  const admin = isAdminRequest(url);
+  const key = admin ? 'admin' : 'user';
+  if (refreshPromises.has(key)) return refreshPromises.get(key);
+
+  const endpoint = admin ? `${API_ORIGIN}${ADMIN_API_PREFIX}/auth/refresh` : `${API_BASE}/auth/refresh`;
+  const promise = axios
+    .post(endpoint, {}, { withCredentials: true })
+    .then(({ data }) => {
+      const token = data?.data?.accessToken;
+      if (token) setAccessToken(token);
+      return { token, user: data?.data?.user };
+    })
+    .finally(() => {
+      refreshPromises.delete(key);
+    });
+
+  refreshPromises.set(key, promise);
+  return promise;
 }
 
 api.interceptors.response.use(
@@ -88,16 +99,13 @@ api.interceptors.response.use(
 
     original._retry = true;
     try {
-      refreshPromise = refreshPromise || refreshTokenFor(url);
-      const { token } = await refreshPromise;
-      refreshPromise = null;
+      const { token } = await refreshTokenFor(url);
       if (token) {
         original.headers = original.headers || {};
         original.headers.Authorization = `Bearer ${token}`;
         return api(original);
       }
     } catch (refreshError) {
-      refreshPromise = null;
       setAccessToken(null);
       window.dispatchEvent(new CustomEvent('multix:auth-expired'));
       return Promise.reject(refreshError);
@@ -125,16 +133,13 @@ adminHttp.interceptors.response.use(
 
     original._retry = true;
     try {
-      refreshPromise = refreshPromise || refreshTokenFor(url);
-      const { token } = await refreshPromise;
-      refreshPromise = null;
+      const { token } = await refreshTokenFor(url);
       if (token) {
         original.headers = original.headers || {};
         original.headers.Authorization = `Bearer ${token}`;
         return adminHttp(original);
       }
     } catch (refreshError) {
-      refreshPromise = null;
       setAccessToken(null);
       window.dispatchEvent(new CustomEvent('multix:auth-expired'));
       return Promise.reject(refreshError);
