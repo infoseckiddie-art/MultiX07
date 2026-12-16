@@ -127,7 +127,8 @@ function register(ipcMain, wrap, { torManager, networkManager, config, sessionSt
     if (networkManager) await networkManager.applyToPartition(partitionName);
     else {
       const targetSession = session.fromPartition(partitionName);
-      await targetSession.setProxy({ mode: 'fixed_servers', proxyRules: `socks5h://${tor.getSocksProxy?.() || '127.0.0.1:9150'}` });
+      await targetSession.setProxy({ mode: 'fixed_servers', proxyRules: `socks5://${tor.getSocksProxy?.() || '127.0.0.1:9150'}` });
+      try { await targetSession.closeAllConnections?.(); } catch { /* ignore */ }
     }
     return { success: true, partitionName };
   });
@@ -137,6 +138,7 @@ function register(ipcMain, wrap, { torManager, networkManager, config, sessionSt
     try {
       const proxyRules = tor.getProxyRules ? tor.getProxyRules() : (config ? config.TOR_SOCKS : 'socks5://127.0.0.1:9150');
       await checkSession.setProxy({ mode: 'fixed_servers', proxyRules });
+      try { await checkSession.closeAllConnections?.(); } catch { /* ignore */ }
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 12000);
       let response;
@@ -150,6 +152,7 @@ function register(ipcMain, wrap, { torManager, networkManager, config, sessionSt
       return { success: false, connected: false, ip: '—', error: err && err.message };
     } finally {
       try { await checkSession.setProxy({ mode: 'direct' }); } catch { /* ignore */ }
+      try { await checkSession.closeAllConnections?.(); } catch { /* ignore */ }
       try { await checkSession.clearStorageData(); } catch { /* ignore */ }
     }
   });

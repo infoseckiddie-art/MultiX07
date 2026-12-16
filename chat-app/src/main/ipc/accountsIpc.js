@@ -113,7 +113,16 @@ function register(ipcMain, wrap, { apiClient, sessionStore, config, networkManag
         const { accounts, meta } = await apiClient.accounts();
         const mapped = accounts.map((account) => mapAccount(account, sessionStore, networkManager));
         if (networkManager) {
-          for (const account of mapped) networkManager.registerPartition(account.partitionName, account.platform, account.accountId);
+          for (const account of mapped) {
+            networkManager.registerPartition(account.partitionName, account.platform, account.accountId);
+            // Apply the current route before any webview for this partition is
+            // attached/navigates, so startup/restore traffic never starts Direct.
+            try {
+              await networkManager.applyToPartition(account.partitionName);
+            } catch (err) {
+              console.error('[accounts:list] apply network failed:', err && err.message);
+            }
+          }
         }
         return { success: true, data: { accounts: mapped, meta } };
       })

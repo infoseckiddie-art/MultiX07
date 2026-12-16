@@ -17,10 +17,13 @@ export function notFoundHandler(req, res) {
 }
 
 export function errorHandler(error, req, res, _next) {
-  let status = error.status || 500;
-  let code = error.code || 'INTERNAL_ERROR';
-  let message = error.message || 'Something went wrong';
-  let details = error.details;
+  const rawStatus = error?.status;
+  let status =
+    Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus <= 599 ? rawStatus : 500;
+  let code = typeof error?.code === 'string' ? error.code : 'INTERNAL_ERROR';
+  let message = error?.message || 'Something went wrong';
+  let details = error?.details;
+  let expose = error instanceof AppError && error.expose;
 
   if (error instanceof ZodError) {
     status = 422;
@@ -30,6 +33,7 @@ export function errorHandler(error, req, res, _next) {
       field: issue.path.join('.') || 'body',
       message: issue.message,
     }));
+    expose = true;
   } else if (error instanceof mongoose.Error.ValidationError) {
     status = 422;
     code = 'VALIDATION_ERROR';
@@ -38,28 +42,38 @@ export function errorHandler(error, req, res, _next) {
       field: item.path,
       message: item.message,
     }));
+    expose = true;
   } else if (error?.code === 11000) {
     status = 409;
     code = 'CONFLICT';
     const field = Object.keys(error.keyPattern || error.keyValue || {})[0] || 'field';
     message = `That ${field} is already in use`;
     details = [{ field, message }];
+    expose = true;
   } else if (error instanceof jwt.TokenExpiredError) {
     status = 401;
     code = 'UNAUTHORIZED';
     message = 'Session expired';
+    details = undefined;
+    expose = true;
   } else if (error instanceof jwt.JsonWebTokenError) {
     status = 401;
     code = 'UNAUTHORIZED';
     message = 'Invalid session token';
-  } else if (error.type === 'entity.too.large') {
+    details = undefined;
+    expose = true;
+  } else if (error?.type === 'entity.too.large') {
     status = 413;
     code = 'PAYLOAD_TOO_LARGE';
     message = 'Request body is too large';
-  } else if (error.type === 'entity.parse.failed') {
+    details = undefined;
+    expose = true;
+  } else if (error?.type === 'entity.parse.failed') {
     status = 400;
     code = 'BAD_REQUEST';
     message = 'Invalid JSON body';
+    details = undefined;
+    expose = true;
   }
 
   if (req?.file?.path) {
@@ -70,11 +84,18 @@ export function errorHandler(error, req, res, _next) {
     logger.error({ err: error, path: req.originalUrl }, 'Unhandled request error');
   }
 
+  if (env.NODE_ENV === 'production' && !expose) {
+    status = status >= 500 ? status : 400;
+    code = status >= 500 ? 'INTERNAL_ERROR' : 'BAD_REQUEST';
+    message = status >= 500 ? 'Something went wrong' : 'Request could not be processed';
+    details = undefined;
+  }
+
   const body = {
     success: false,
     error: {
       code,
-      message: env.NODE_ENV === 'production' && status >= 500 ? 'Something went wrong' : message,
+      message,
       ...(details ? { details } : {}),
     },
   };

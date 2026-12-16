@@ -242,7 +242,7 @@ export const useSystemStore = create((set, get) => ({
           bootstrapped: snapTor?.bootstrapped ?? snapshot.torBootstrapped ?? state.tor.bootstrapped,
           error: snapTor && snapTor.error !== undefined
             ? snapTor.error
-            : (snapshot.error ?? null),
+            : (snapshot.kind === 'tor' && snapshot.error !== undefined ? snapshot.error : state.tor.error),
         },
         network: {
           ...state.network,
@@ -336,9 +336,10 @@ export const useSystemStore = create((set, get) => ({
       if (res && res.data && res.data.state) get().applyNetworkStatus(res.data.state);
       await get().refreshTorStatus();
       if (!res || !res.success) {
-        const message = reason === 'binary_missing'
-          ? 'Tor binary is not available for this platform.'
-          : (res && (res.error || res.message)) || (wanted ? 'Unable to change the Tor state.' : null);
+        const message = (res && (res.error || res.message))
+          || (reason === 'binary_missing'
+            ? 'Tor binary is not available for this platform.'
+            : (wanted ? 'Unable to change the Tor state.' : null));
         set((state) => ({
           tor: {
             ...state.tor,
@@ -388,7 +389,7 @@ export const useSystemStore = create((set, get) => ({
       if (res && res.data && res.data.state) get().applyNetworkStatus(res.data.state);
       await get().refreshTorStatus();
       if (!res || !res.success) {
-        const message = reason === 'binary_missing' ? 'Tor binary is not available for this platform.' : (res && res.error) || 'Tor restart failed.';
+        const message = (res && res.error) || (reason === 'binary_missing' ? 'Tor binary is not available for this platform.' : 'Tor restart failed.');
         set((state) => ({
           tor: { ...state.tor, restarting: false, status: reason === 'binary_missing' ? 'unavailable' : 'failed', error: message },
         }));

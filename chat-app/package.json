@@ -63,6 +63,20 @@
         "filter": [
           "**/*"
         ]
+      },
+      {
+        "from": "resources/tor",
+        "to": "tor",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "resources/sing-box",
+        "to": "sing-box",
+        "filter": [
+          "**/*"
+        ]
       }
     ],
     "asarUnpack": [

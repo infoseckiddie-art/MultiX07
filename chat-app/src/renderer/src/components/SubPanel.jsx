@@ -34,8 +34,55 @@ export default function SubPanel({
   const p = PLATFORMS[platform];
   const networkMode = useSystemStore((state) => state.network.mode);
   const accountOverrides = useSystemStore((state) => state.network.accountOverrides);
+  const globalCustom = useSystemStore((state) => state.network.custom);
+  const warpStatus = useSystemStore((state) => state.network.warp?.status);
+  const keyStatus = useSystemStore((state) => state.network.key?.singBoxStatus);
+  const torState = useSystemStore((state) => state.tor);
   const count = accounts.length;
   const limitLabel = limit === 0 ? `${count} / ∞` : `${count} / ${limit}`;
+
+  const accountRoutes = accounts.map((account) => {
+    const override = accountOverrides?.[account.accountId] || account.network || null;
+    const mode = override && override.mode && override.mode !== 'inherit' ? override.mode : networkMode;
+    return { mode, custom: override?.custom || override?.customProxy || globalCustom };
+  });
+  const routesToCheck = accountRoutes.length
+    ? accountRoutes
+    : [{ mode: networkMode, custom: globalCustom }];
+  const routed = routesToCheck.some((route) => route.mode && route.mode !== 'direct');
+  const routePending = routesToCheck.some((route) => (
+    (route.mode === 'multix_vpn' && (warpStatus === 'connecting' || warpStatus === 'installing'))
+    || (route.mode === 'access_key' && keyStatus === 'starting')
+    || (route.mode === 'tor' && torState?.status === 'starting')
+  ));
+  const routesReady = routesToCheck.every((route) => {
+    if (!route.mode || route.mode === 'direct') return true;
+    if (route.mode === 'multix_vpn') return warpStatus === 'connected';
+    if (route.mode === 'access_key') return keyStatus === 'running';
+    if (route.mode === 'tor') return torState?.status === 'running';
+    if (route.mode === 'custom') return Boolean(route.custom);
+    return false;
+  });
+  const routeUnavailable = routed && !routesReady && !routePending;
+  const baseRouteLabel = networkMode === 'multix_vpn'
+    ? 'MultiX VPN'
+    : networkMode === 'access_key'
+      ? 'Access Key routed'
+      : networkMode === 'tor'
+        ? 'Tor routed'
+        : networkMode === 'custom'
+          ? 'Proxy routed'
+          : accounts.some((account) => {
+            const mode = accountOverrides?.[account.accountId]?.mode;
+            return mode && mode !== 'inherit' && mode !== 'direct';
+          })
+            ? 'Per-account routes'
+            : 'Direct';
+  const routeFooterLabel = routeUnavailable
+    ? `${baseRouteLabel} unavailable`
+    : routePending
+      ? `${baseRouteLabel} connecting…`
+      : baseRouteLabel;
 
   const fallbackTranslator = (account) => account.translatorSettings || {
     enabled: platform === 'telegram' || platform === 'whatsapp',
@@ -158,23 +205,17 @@ export default function SubPanel({
             <span
               className={cn(
                 'h-1 w-1 rounded-full',
-                networkMode === 'direct' && !accounts.some((account) => accountOverrides?.[account.accountId]?.mode && accountOverrides[account.accountId].mode !== 'inherit')
+                !routed
                   ? 'bg-ink-muted'
-                  : 'bg-success'
+                  : routePending
+                    ? 'bg-warning'
+                    : routeUnavailable
+                      ? 'bg-danger'
+                      : 'bg-success'
               )}
               aria-hidden="true"
             />
-            {networkMode === 'multix_vpn'
-              ? 'MultiX VPN'
-              : networkMode === 'access_key'
-                ? 'Access Key routed'
-                : networkMode === 'tor'
-                  ? 'Tor routed'
-                  : networkMode === 'custom'
-                    ? 'Proxy routed'
-                    : accounts.some((account) => accountOverrides?.[account.accountId]?.mode && accountOverrides[account.accountId].mode !== 'inherit')
-                      ? 'Per-account routes'
-                      : 'Direct'}
+            {routeFooterLabel}
           </span>
         </div>
       </div>

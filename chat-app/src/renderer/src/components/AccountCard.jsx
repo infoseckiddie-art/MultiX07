@@ -35,6 +35,9 @@ export default function AccountCard({
   const globalMode = useSystemStore((state) => state.network.mode);
   const globalCustom = useSystemStore((state) => state.network.custom);
   const activeKeyId = useSystemStore((state) => state.network.key?.activeKeyId);
+  const keyStatus = useSystemStore((state) => state.network.key?.singBoxStatus);
+  const warpStatus = useSystemStore((state) => state.network.warp?.status);
+  const torState = useSystemStore((state) => state.tor);
   const accountOverrides = useSystemStore((state) => state.network.accountOverrides);
   const setAccountMode = useSystemStore((state) => state.setAccountMode);
   const clearAccountMode = useSystemStore((state) => state.clearAccountMode);
@@ -71,7 +74,40 @@ export default function AccountCard({
           : accountMode === 'custom'
             ? 'Custom'
             : 'Direct';
-  const routeTone = effectiveMode === 'direct' ? 'neutral' : 'success';
+  const routeEngineState = (() => {
+    if (effectiveMode === 'direct') return 'direct';
+    if (effectiveMode === 'multix_vpn') {
+      if (warpStatus === 'connected') return 'ready';
+      if (warpStatus === 'connecting' || warpStatus === 'installing') return 'connecting';
+      return 'error';
+    }
+    if (effectiveMode === 'tor') {
+      if (torState?.status === 'running') return 'ready';
+      if (torState?.status === 'starting') return 'connecting';
+      return 'error';
+    }
+    if (effectiveMode === 'access_key') {
+      if (keyStatus === 'running') return 'ready';
+      if (keyStatus === 'starting') return 'connecting';
+      return 'error';
+    }
+    if (effectiveMode === 'custom') {
+      return (override?.custom || globalCustom) ? 'ready' : 'error';
+    }
+    return 'error';
+  })();
+  const routeTone = routeEngineState === 'direct'
+    ? 'neutral'
+    : routeEngineState === 'ready'
+      ? 'success'
+      : routeEngineState === 'connecting'
+        ? 'warning'
+        : 'danger';
+  const routeStateLabel = routeEngineState === 'error'
+    ? ' (unavailable)'
+    : routeEngineState === 'connecting'
+      ? ' (connecting)'
+      : '';
 
   const chooseAccountMode = async (mode) => {
     setNetError(null);
@@ -180,8 +216,8 @@ export default function AccountCard({
               type="button"
               onClick={(event) => { event.stopPropagation(); setNetOpen((open) => !open); }}
               onMouseDown={(event) => event.stopPropagation()}
-              title="Per-account network route"
-              aria-label={`Network route: ${routeLabel}. Click to change.`}
+              title={`Per-account network route: ${routeLabel}${routeStateLabel}`}
+              aria-label={`Network route: ${routeLabel}${routeStateLabel}. Click to change.`}
               aria-expanded={netOpen}
               className="mx-focus-ring inline-flex flex-shrink-0 items-center gap-0.5 rounded-md"
             >

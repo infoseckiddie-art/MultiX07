@@ -35,7 +35,10 @@ const ROUTING_SCOPES = ['proxy-platforms', 'all'];
 const CUSTOM_PROTOCOLS = ['http', 'https', 'socks5'];
 const PRO_REQUIRED_MESSAGE = 'MultiX VPN is available exclusively on the Pro plan.';
 const SETUP_FAILED_MESSAGE = 'Unable to set up MultiX VPN right now. Please check your connection and try again.';
-const FAIL_CLOSED_PROXY_RULES = 'socks5h://127.0.0.1:0';
+// Chromium only understands the `socks5` scheme (not `socks5h`). Pointing at a
+// closed loopback port makes the session fail closed instead of falling back
+// to a direct connection.
+const FAIL_CLOSED_PROXY_RULES = 'socks5://127.0.0.1:1';
 const HEX_LOCK_TIMEOUT = 5000;
 
 const KEYS_PREF = 'network.keys';
@@ -369,7 +372,7 @@ class NetworkManager {
         singBoxStatus: this.singBoxStatus,
         singBoxError: this.singBoxError,
         singBoxPort: this.singBoxPort,
-        proxyRules: this.singBoxPort ? `socks5h://127.0.0.1:${this.singBoxPort}` : null,
+        proxyRules: this.singBoxPort ? `socks5://127.0.0.1:${this.singBoxPort}` : null,
       },
       custom: this.globalCustomProxy ? this._sanitizeCustom(this.globalCustomProxy) : null,
       accountOverrides: this._sanitizeAccountOverrides(),
@@ -616,7 +619,7 @@ class NetworkManager {
   }
 
   _proxyRulesForCustom(customProxy) {
-    if (customProxy.protocol === 'socks5') return `socks5h://${customProxy.host}:${customProxy.port}`;
+    if (customProxy.protocol === 'socks5') return `socks5://${customProxy.host}:${customProxy.port}`;
     if (customProxy.protocol === 'https') return `https://${customProxy.host}:${customProxy.port}`;
     return `http://${customProxy.host}:${customProxy.port}`;
   }
@@ -647,7 +650,7 @@ class NetworkManager {
       if (!this.isPro()) return this._failClosedResolution();
       const warp = this.warpManager.getStatus();
       if (warp.status !== 'connected' || !warp.installed) return this._failClosedResolution();
-      const proxyRules = `socks5h://${warp.host}:${warp.port}`;
+      const proxyRules = `socks5://${warp.host}:${warp.port}`;
       return {
         mode,
         config: { mode: 'fixed_servers', proxyRules },
@@ -658,7 +661,7 @@ class NetworkManager {
 
     if (mode === 'access_key') {
       if (this.singBoxStatus !== 'running' || !this.singBoxPort) return this._failClosedResolution();
-      const proxyRules = `socks5h://127.0.0.1:${this.singBoxPort}`;
+      const proxyRules = `socks5://127.0.0.1:${this.singBoxPort}`;
       return {
         mode,
         config: { mode: 'fixed_servers', proxyRules },
@@ -670,7 +673,7 @@ class NetworkManager {
     if (mode === 'tor') {
       const tor = this.torManager.getStatus();
       if (tor.status !== 'running' || !tor.torPort) return this._failClosedResolution();
-      const proxyRules = `socks5h://127.0.0.1:${tor.torPort}`;
+      const proxyRules = `socks5://127.0.0.1:${tor.torPort}`;
       return {
         mode,
         config: { mode: 'fixed_servers', proxyRules },
@@ -724,6 +727,9 @@ class NetworkManager {
 
     try {
       await sess.setProxy(resolution.config);
+      // Drop any sockets opened under the previous route (Direct/HTTP2/QUIC)
+      // immediately so they cannot keep bypassing the newly applied proxy.
+      try { await sess.closeAllConnections?.(); } catch { /* best-effort */ }
       try {
         if (typeof sess.setWebRTCIPHandlingPolicy === 'function') {
           sess.setWebRTCIPHandlingPolicy(resolution.webrtcPolicy);
@@ -748,20 +754,14 @@ class NetworkManager {
     if (!partitionName) return;
     if (!this.registeredPartitions.has(partitionName)) this.registerPartition(partitionName);
     const sess = this._sessionFor(partitionName);
-    const changed = await this.applyToSession(sess, partitionName);
-    if (changed) {
-      try { await sess.closeAllConnections?.(); } catch { /* ignore */ }
-    }
+    await this.applyToSession(sess, partitionName);
   }
 
   async applyToAllPartitions() {
     const names = this._allSessions();
     await Promise.all(names.map(async (name) => {
       const sess = this._sessionFor(name);
-      const changed = await this.applyToSession(sess, name);
-      if (changed) {
-        try { await sess.closeAllConnections?.(); } catch { /* ignore */ }
-      }
+      await this.applyToSession(sess, name);
     }));
   }
 
@@ -781,10 +781,9 @@ class NetworkManager {
     const resolution = this._directResolution();
     const signature = this._proxySignature(resolution);
     if (this.appliedProxy.get(key) === signature) return;
-    try {
-      sess.setWebRTCIPHandlingPolicy?.(resolution.webrtcPolicy);
-    } catch { /* ignore */ }
-    void sess.setProxy(resolution.config).then(() => {
+    void sess.setProxy(resolution.config).then(async () => {
+      try { await sess.closeAllConnections?.(); } catch { /* best-effort */ }
+      try { sess.setWebRTCIPHandlingPolicy?.(resolution.webrtcPolicy); } catch { /* ignore */ }
       this.appliedProxy.set(key, signature);
     }).catch(() => {
       this.appliedProxy.delete(key);
@@ -827,9 +826,10 @@ class NetworkManager {
     if (mode === 'tor') {
       const result = await this.torManager.start();
       if (!result.success) {
-        const message = result.reason === 'binary_missing'
-          ? 'Tor binary is not available. Add it under resources/tor/<platform>-<arch>/ or install Tor.'
-          : (result.error || 'Tor failed to start.');
+        const message = result.error
+          || (result.reason === 'binary_missing'
+            ? 'Tor binary is not available. Add it under resources/tor/<platform>-<arch>/ or install Tor.'
+            : 'Tor failed to start.');
         return {
           success: false,
           ok: false,
@@ -842,6 +842,33 @@ class NetworkManager {
       return { success: true };
     }
     return { success: true };
+  }
+
+  async _ensureNeededEngines(primaryMode = null, payload = {}) {
+    const needed = this._collectNeededModes();
+    let primaryResult = { success: true };
+    for (const neededMode of needed) {
+      if (neededMode !== 'multix_vpn' && neededMode !== 'access_key' && neededMode !== 'tor') continue;
+      const isPrimary = neededMode === primaryMode;
+      try {
+        const result = await this._ensureEngine(neededMode, isPrimary ? (payload || {}) : {});
+        if (isPrimary) primaryResult = result;
+        if (!result.success) {
+          console.error(`[networkManager] engine ${neededMode} unavailable: ${result.error || result.reason || 'unknown error'}`);
+        }
+      } catch (err) {
+        const result = {
+          success: false,
+          ok: false,
+          code: 'ENGINE_UNAVAILABLE',
+          reason: 'engine_failed',
+          error: err && err.message ? String(err.message) : 'Engine failed to start.',
+        };
+        if (isPrimary) primaryResult = result;
+        console.error(`[networkManager] engine ${neededMode} start threw:`, err);
+      }
+    }
+    return primaryResult;
   }
 
   _collectNeededModes() {
@@ -858,20 +885,21 @@ class NetworkManager {
     const needed = this._collectNeededModes();
     if (!needed.has('access_key')) {
       try {
-        if (this.singBoxChild || this.singBoxStatus === 'running' || this.singBoxStatus === 'starting') {
+        if (this.singBoxChild || this.singBoxStatus !== 'stopped') {
           await this._stopSingBox();
         }
       } catch { /* ignore */ }
     }
     if (!needed.has('tor')) {
       try {
-        if (this.torManager.getStatus().status === 'running') await this.torManager.stop();
+        const torStatus = this.torManager.getStatus().status;
+        if (torStatus !== 'stopped') await this.torManager.stop();
       } catch { /* ignore */ }
     }
     if (!needed.has('multix_vpn')) {
       try {
         const warp = this.warpManager.getStatus();
-        if (warp.initiatedByApp && (warp.status === 'connected' || warp.status === 'connecting')) {
+        if (warp.status !== 'disconnected' && warp.status !== 'not_installed') {
           await this.warpManager.disconnect();
         }
       } catch { /* ignore */ }
@@ -912,20 +940,14 @@ class NetworkManager {
       if (mode !== 'direct') this._resetStats();
       this._persistSettings();
 
-      let engineResult = { success: true };
-      for (const neededMode of this._collectNeededModes()) {
-        if (neededMode === 'multix_vpn' || neededMode === 'access_key' || neededMode === 'tor') {
-          const result = await this._ensureEngine(neededMode, neededMode === mode ? payload : {});
-          if (neededMode === mode && !result.success) engineResult = result;
-        }
-      }
+      const engineResult = await this._ensureNeededEngines(mode, payload);
+      this.error = engineResult.success ? null : (engineResult.error || 'Engine unavailable.');
 
       await this._syncEngines();
       await this.applyToAllPartitions();
-      this._broadcast({ mode: this.globalMode });
+      this._broadcast({ mode: this.globalMode, error: this.error });
 
       if (!engineResult.success) {
-        this.error = engineResult.error || 'Engine unavailable.';
         return {
           ok: false,
           success: false,
@@ -1045,14 +1067,12 @@ class NetworkManager {
       }
       this._persistSettings();
 
-      let engineResult = { success: true };
-      if (mode === 'multix_vpn' || mode === 'access_key' || mode === 'tor') {
-        engineResult = await this._ensureEngine(mode);
-      }
+      const engineResult = await this._ensureNeededEngines(mode);
+      this.error = engineResult.success ? null : (engineResult.error || 'Engine unavailable.');
       await this._syncEngines();
       if (partitionName) await this.applyToPartition(partitionName);
       else await this.applyToAllPartitions();
-      this._broadcast({ mode: this.globalMode });
+      this._broadcast({ mode: this.globalMode, error: this.error });
 
       if (!engineResult.success) {
         return {
@@ -1060,8 +1080,8 @@ class NetworkManager {
           success: false,
           code: engineResult.code || 'ENGINE_UNAVAILABLE',
           reason: engineResult.reason,
-          error: engineResult.error || 'Engine unavailable.',
-          message: engineResult.error || 'Engine unavailable.',
+          error: this.error,
+          message: this.error,
           data: this.getAccountNetwork(accountId, partitionName),
         };
       }
@@ -1671,6 +1691,7 @@ class NetworkManager {
       }
 
       try { await temp.setProxy(resolution.config); } catch { /* ignore */ }
+      try { await temp.closeAllConnections?.(); } catch { /* ignore */ }
       try {
         if (typeof temp.setWebRTCIPHandlingPolicy === 'function') {
           temp.setWebRTCIPHandlingPolicy(resolution.webrtcPolicy);
@@ -1701,6 +1722,7 @@ class NetworkManager {
       this._probeSession = null;
       if (temp) {
         try { await temp.setProxy({ mode: 'direct' }); } catch { /* ignore */ }
+        try { await temp.closeAllConnections?.(); } catch { /* ignore */ }
         try { temp.setWebRTCIPHandlingPolicy?.('default'); } catch { /* ignore */ }
         try { await temp.clearStorageData(); } catch { /* ignore */ }
       }
@@ -1732,10 +1754,9 @@ class NetworkManager {
 
     this.mode = this.globalMode;
 
-    for (const neededMode of this._collectNeededModes()) {
-      if (neededMode === 'multix_vpn' || neededMode === 'access_key' || neededMode === 'tor') {
-        await this._ensureEngine(neededMode);
-      }
+    const engineResult = await this._ensureNeededEngines(this.globalMode);
+    if (!engineResult.success) {
+      this.error = engineResult.error || 'Engine unavailable.';
     }
     await this._syncEngines();
     await this.applyToAllPartitions();

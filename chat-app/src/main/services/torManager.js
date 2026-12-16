@@ -28,9 +28,10 @@
    Socks:  127.0.0.1:9150 (or a free fallback port); logs to stdout/stderr
 ============================================================= */
 
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { app } = require('electron');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
 
@@ -38,18 +39,23 @@ const {
   SerialLock,
   getAvailablePort,
   waitForPortFree,
-  isPortOpen,
   terminateChild,
   killChildSync,
 } = require('./processUtils');
+const { probeSocks5Https } = require('./socksProbe');
 
 // Dedicated app SOCKS port. 9050 is intentionally avoided because the Linux
 // system `tor` service (and Tor Browser) commonly own it. If 9150 is taken we
 // still fall back to an OS-assigned free loopback port.
 const SOCKS_PORT = 9150;
 const SOCKS_HOST = '127.0.0.1';
-const BOOTSTRAP_TIMEOUT_MS = 45000;
+const BOOTSTRAP_TIMEOUT_MS = (() => {
+  const raw = Number(process.env.MULTIX_TOR_BOOTSTRAP_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw >= 10000 && raw <= 300000 ? raw : 90000;
+})();
 const KILL_GRACE_MS = 2500;
+const TOR_BUNDLE_BASE_URL = 'https://dist.torproject.org/torbrowser';
+const TOR_BUNDLE_VERSION_FALLBACKS = ['14.5.4', '14.5.3', '14.0.4', '13.5.2'];
 
 function platformDir() {
   switch (process.platform) {
@@ -69,7 +75,7 @@ function binaryName() {
 }
 
 function resourcesRoot() {
-  return app.isPackaged ? process.resourcesPath : app.getAppPath();
+  return app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources');
 }
 
 function torResourceDir() {
@@ -78,6 +84,10 @@ function torResourceDir() {
 
 function torBinaryPath() {
   return path.join(torResourceDir(), binaryName());
+}
+
+function torUserDataBinaryPath() {
+  return path.join(app.getPath('userData'), 'bin', binaryName());
 }
 
 function isExecutableFile(candidate) {
@@ -112,6 +122,9 @@ function resolveTorBinary() {
   const override = process.env.MULTIX_TOR_BINARY;
   if (override && isExecutableFile(override)) return override;
 
+  const installed = torUserDataBinaryPath();
+  if (isExecutableFile(installed)) return installed;
+
   const name = binaryName();
   const dirs = [
     ...String(process.env.PATH || '').split(path.delimiter).filter(Boolean),
@@ -124,6 +137,155 @@ function resolveTorBinary() {
     if (isExecutableFile(candidate)) return candidate;
   }
   return bundled;
+}
+
+async function fetchWithTimeout(url, timeoutMs = 120000, signal = null) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onAbort = () => { try { controller.abort(); } catch { /* ignore */ } };
+  if (signal) {
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
+  try {
+    return await fetch(url, {
+      headers: { 'User-Agent': 'MultiX' },
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onAbort);
+  }
+}
+
+function compareTorVersions(a, b) {
+  const left = String(a).split('.').map((n) => Number(n) || 0);
+  const right = String(b).split('.').map((n) => Number(n) || 0);
+  for (let i = 0; i < Math.max(left.length, right.length); i += 1) {
+    if ((left[i] || 0) !== (right[i] || 0)) return (left[i] || 0) < (right[i] || 0) ? 1 : -1;
+  }
+  return 0;
+}
+
+async function discoverTorBundleVersions(signal) {
+  const envVersion = String(process.env.MULTIX_TOR_BUNDLE_VERSION || '').trim();
+  if (envVersion) return [envVersion];
+  try {
+    const response = await fetchWithTimeout(`${TOR_BUNDLE_BASE_URL}/`, 15000, signal);
+    if (response.ok) {
+      const html = await response.text();
+      const versions = Array.from(html.matchAll(/href="(\d+\.\d+(?:\.\d+)?)\/"/g), (m) => m[1]);
+      const unique = Array.from(new Set(versions)).sort(compareTorVersions);
+      if (unique.length) return unique.slice(0, 4);
+    }
+  } catch (err) {
+    console.warn('[Tor] bundle version discovery failed:', err && err.message ? err.message : String(err));
+  }
+  return TOR_BUNDLE_VERSION_FALLBACKS.slice();
+}
+
+function torBundleAssetNames(version) {
+  const osName = process.platform === 'win32' ? 'windows' : (process.platform === 'darwin' ? 'macos' : 'linux');
+  const arches = process.arch === 'arm64' ? ['aarch64', 'arm64'] : ['x86_64', 'amd64'];
+  const names = [];
+  for (const arch of arches) names.push(`tor-expert-bundle-${osName}-${arch}-${version}.tar.gz`);
+  return names;
+}
+
+function findExtractedTorBinary(root) {
+  const wanted = new Set([binaryName(), 'tor', 'tor.exe']);
+  const stack = [root];
+  while (stack.length) {
+    const dir = stack.pop();
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(fullPath);
+        continue;
+      }
+      if (entry.isFile() && wanted.has(entry.name.toLowerCase())) return fullPath;
+    }
+  }
+  return null;
+}
+
+async function downloadTorBundle(signal = null) {
+  if (!['linux', 'win32', 'darwin'].includes(process.platform)) {
+    throw new Error('unsupported platform');
+  }
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'multix-tor-'));
+  const binDir = path.dirname(torUserDataBinaryPath());
+  const destPath = torUserDataBinaryPath();
+  let lastError = null;
+  try {
+    const urls = [];
+    const override = String(process.env.MULTIX_TOR_BUNDLE_URL || '').trim();
+    if (override) {
+      urls.push(override);
+    } else {
+      const base = String(process.env.MULTIX_TOR_MIRROR || TOR_BUNDLE_BASE_URL).replace(/\/+$/, '');
+      const versions = await discoverTorBundleVersions(signal);
+      for (const version of versions) {
+        for (const name of torBundleAssetNames(version)) {
+          urls.push(`${base}/${version}/${name}`);
+        }
+      }
+    }
+
+    for (const url of urls) {
+      if (signal && signal.aborted) throw new Error('download cancelled');
+      let archivePath = '';
+      try {
+        const response = await fetchWithTimeout(url, 180000, signal);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = Buffer.from(await response.arrayBuffer());
+        const safeName = path.basename(new URL(url).pathname) || 'tor-expert-bundle.tar.gz';
+        archivePath = path.join(tempDir, `${Date.now()}-${safeName}`);
+        fs.writeFileSync(archivePath, data);
+
+        const extractDir = path.join(tempDir, `extract-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+        fs.mkdirSync(extractDir, { recursive: true });
+        const tarCommand = process.platform === 'win32' ? 'tar.exe' : 'tar';
+        const extracted = spawnSync(tarCommand, ['-xzf', archivePath, '-C', extractDir], {
+          windowsHide: true,
+          stdio: 'ignore',
+          timeout: 120000,
+        });
+        if (extracted.error || extracted.status !== 0) throw new Error('Tor archive extraction failed');
+        const sourcePath = findExtractedTorBinary(extractDir);
+        if (!sourcePath) throw new Error('Tor binary not found in archive');
+
+        fs.mkdirSync(binDir, { recursive: true });
+        const tmpDest = `${destPath}.tmp`;
+        fs.copyFileSync(sourcePath, tmpDest);
+        if (process.platform !== 'win32') {
+          try { fs.chmodSync(tmpDest, 0o755); } catch { /* ignore */ }
+        }
+        try { fs.rmSync(destPath, { force: true }); } catch { /* ignore */ }
+        fs.renameSync(tmpDest, destPath);
+        console.warn('[Tor] downloaded Tor Expert Bundle binary');
+        return destPath;
+      } catch (err) {
+        lastError = err;
+        console.warn(`[Tor] bundle download attempt failed (${url}): ${err && err.message ? err.message : String(err)}`);
+      } finally {
+        try { if (archivePath) fs.rmSync(archivePath, { force: true }); } catch { /* ignore */ }
+      }
+    }
+  } finally {
+    try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+  throw lastError || new Error('Tor download failed');
+}
+
+function clearStaleDataLock() {
+  try {
+    const lockFile = path.join(torDataDir(), 'lock');
+    if (fs.existsSync(lockFile)) fs.rmSync(lockFile, { force: true });
+  } catch { /* ignore */ }
 }
 
 function torrcPath() {
@@ -157,15 +319,18 @@ function generateTorrc(socksPort = SOCKS_PORT) {
 
   // SocksPort / DataDirectory / Log are passed on the command line so they
   // always win over any system torrc. Keep only the remaining tunables here.
-  const config = [
+  const configLines = [
     '# Managed by MultiX. Do not edit while the app is running.',
     'ClientOnly 1',
-    `GeoIPFile ${geoipPath()}`,
-    `GeoIPv6File ${geoip6Path()}`,
+  ];
+  if (fs.existsSync(geoipPath())) configLines.push(`GeoIPFile ${geoipPath()}`);
+  if (fs.existsSync(geoip6Path())) configLines.push(`GeoIPv6File ${geoip6Path()}`);
+  configLines.push(
     'CircuitBuildTimeout 30',
     'KeepalivePeriod 60',
-    'NewCircuitPeriod 30',
-  ].join('\n') + '\n';
+    'NewCircuitPeriod 30'
+  );
+  const config = configLines.join('\n') + '\n';
   fs.writeFileSync(torrcPath(), config);
 
   // An empty defaults torrc prevents /etc/tor/torrc (or the Tor Browser
@@ -194,6 +359,10 @@ class TorManager {
     this._closeResolve = null;
     this._startedAt = null;
     this._readers = [];
+    this._logTail = [];
+    this._lastExit = null;
+    this._cancelToken = 0;
+    this._downloadAbort = null;
   }
 
   /* ---- events ---- */
@@ -229,6 +398,8 @@ class TorManager {
    * `_start()` is still waiting on bootstrap progress.
    */
   async cancel() {
+    this._cancelToken += 1;
+    try { this._downloadAbort?.abort(); } catch { /* ignore */ }
     this.stoppingIntentionally = true;
     await this._stopChild();
     this.child = null;
@@ -253,20 +424,52 @@ class TorManager {
 
   /* ---- internals ---- */
   async _start() {
+    const cancelToken = this._cancelToken;
     if (this.child && this.status === 'running') {
-      return { success: true, status: this.status, binary: this.binary };
+      const verified = await this._verifyEgress();
+      if (verified.ok) {
+        return { success: true, status: this.status, binary: this.binary };
+      }
+      console.warn('[Tor] cached process failed egress verification:', verified.error || 'unknown');
     }
 
     // Ensure no leftover child before spawning (inside the lock).
     if (this.child) await this._stopChild();
     this._readers = [];
+    this._logTail = [];
+    this._lastExit = null;
 
     // Re-resolve each start so a binary installed after launch is picked up.
     this.binary = resolveTorBinary();
     if (!this.isBinaryAvailable()) {
-      this.status = 'unavailable';
-      this._emit({ status: 'unavailable', reason: 'binary_missing' });
-      return { success: false, reason: 'binary_missing', binary: this.binary, status: this.status };
+      if (cancelToken !== this._cancelToken) {
+        return { success: false, status: 'stopped', binary: this.binary, error: null };
+      }
+      this.status = 'starting';
+      this.bootstrapped = 0;
+      this.lastError = null;
+      this._emit({ status: 'starting', torBootstrapped: 0, installing: true });
+      const controller = new AbortController();
+      this._downloadAbort = controller;
+      try {
+        await downloadTorBundle(controller.signal);
+        this.binary = resolveTorBinary();
+        if (!this.isBinaryAvailable()) throw new Error('Tor binary missing after download');
+        console.warn(`[Tor] using Tor binary at ${this.binary}`);
+      } catch (err) {
+        if (cancelToken !== this._cancelToken || controller.signal.aborted) {
+          return { success: false, status: 'stopped', binary: this.binary, error: null };
+        }
+        const message = 'Tor binary is not available and automatic download failed. Check your internet connection or install Tor.';
+        console.error('[Tor] automatic download failed:', err && err.message ? err.message : String(err));
+        this.status = 'failed';
+        this.bootstrapped = 0;
+        this.lastError = message;
+        this._emit({ status: 'failed', reason: 'binary_missing', error: message, installing: false });
+        return { success: false, reason: 'binary_missing', error: message, binary: this.binary, status: this.status };
+      } finally {
+        if (this._downloadAbort === controller) this._downloadAbort = null;
+      }
     }
 
     // Dedicated 9150; auto-fallback to a free loopback port if occupied.
@@ -284,10 +487,7 @@ class TorManager {
 
     // Clear a stale Tor data lock from a previous crash (we already
     // serialize, so no other instance of this app owns it).
-    try {
-      const lockFile = path.join(torDataDir(), 'lock');
-      if (fs.existsSync(lockFile)) fs.rmSync(lockFile, { force: true });
-    } catch { /* ignore */ }
+    clearStaleDataLock();
 
     // Command-line options always win over any system torrc. The empty
     // --defaults-torrc prevents /etc/tor/torrc from adding a second SocksPort
@@ -310,6 +510,7 @@ class TorManager {
       });
     } catch (err) {
       const message = err && err.message ? err.message : 'Failed to spawn Tor.';
+      console.error('[Tor] spawn failed:', message);
       this.status = 'failed';
       this.lastError = message;
       this._emit({ status: 'failed', error: message });
@@ -322,35 +523,31 @@ class TorManager {
     this._closePromise = new Promise((resolve) => { this._closeResolve = resolve; });
     child.once('close', () => { this._closeResolve?.(); });
 
-    const readyPromise = new Promise((resolve) => {
+    const outcome = await new Promise((resolve) => {
       let resolved = false;
-      const finish = (ok) => { if (!resolved) { resolved = true; resolve(ok); } };
+      const finish = (result) => { if (!resolved) { resolved = true; resolve(result); } };
 
       const handleLine = (rawLine) => {
         const line = String(rawLine || '').trim();
         if (!line) return;
+        this._logTail.push(line);
+        if (this._logTail.length > 80) this._logTail.shift();
 
         const match = line.match(/Bootstrapped\s+(\d+)%/);
         if (match) {
           const percent = Math.max(0, Math.min(100, parseInt(match[1], 10)));
           this.bootstrapped = percent;
-          if (percent >= 100 && this.status === 'starting') {
-            this.status = 'running';
-            this._emit({ status: 'running', torBootstrapped: 100 });
-            // Fetch exit IP asynchronously in background; never block.
-            this._fetchExitIpAsync();
-            finish(true);
-          } else {
-            this._emit({ status: this.status === 'running' ? 'running' : 'starting', torBootstrapped: percent });
-          }
+          this._emit({ status: this.status === 'running' ? 'running' : 'starting', torBootstrapped: percent });
+          if (percent >= 100) finish({ phase: 'bootstrapped' });
           return;
         }
 
         // Keep the last meaningful warning/error so a failed startup can be
         // surfaced to the UI instead of silently hanging at 0%.
-        if (/\[(warn|err)\]/i.test(line)
+        if (/\[(?:warn|err)\]/i.test(line)
           || /problem bootstrapping|failed to|permission denied|address already in use|no such file|unsupported/i.test(line)) {
           this.lastError = line;
+          console.warn(`[Tor] ${line}`);
         }
       };
 
@@ -373,79 +570,169 @@ class TorManager {
           this.lastError = message;
           this._emit({ status: 'failed', error: message });
         }
-        finish(false);
+        finish({ phase: 'error', error: message });
       });
 
       child.once('close', (code) => {
         const intentional = this.stoppingIntentionally;
+        this._lastExit = { code };
         if (this.child === child) { this.child = null; this.process = null; }
         if (!intentional) {
-          const wasActive = this.status === 'running' || this.status === 'starting';
+          console.error(`[Tor] exited unexpectedly code=${code}; tail=${this._logTail.slice(-8).join(' | ')}`);
+          const wasRunning = this.status === 'running';
+          const wasActive = wasRunning || this.status === 'starting';
           if (wasActive) {
             const message = this.lastError || (this.bootstrapped >= 100
               ? `Tor exited unexpectedly (code ${code ?? 'unknown'}).`
               : `Tor exited before bootstrapping finished (code ${code ?? 'unknown'}).`);
-            // Unexpected exit after bootstrap -> stopped; during startup -> failed.
-            this.status = this.bootstrapped >= 100 ? 'stopped' : 'failed';
+            // Unexpected exit after fully running -> stopped; during startup/verification -> failed.
+            this.status = wasRunning ? 'stopped' : 'failed';
             this.exitIp = null;
             if (this.status === 'failed') this.lastError = message;
             this._emit({ status: this.status, exitIp: null, code, error: message });
           }
         }
-        finish(intentional ? false : this.status === 'running');
+        finish({ phase: 'exited', intentional, code });
       });
 
-      // Bounded readiness fallback: don't hang forever. Only mark
-      // running if the process is alive AND the SOCKS port accepts TCP.
-      const timeout = setTimeout(async () => {
-        if (resolved) return;
-        try {
-          const alive = child.exitCode === null && !child.killed;
-          const portOpen = alive ? await isPortOpen(this.torPort, SOCKS_HOST) : false;
-          if (alive && portOpen) {
-            if (this.status === 'starting') {
-              this.status = 'running';
-              this._emit({ status: 'running', torBootstrapped: this.bootstrapped });
-              this._fetchExitIpAsync();
-            }
-            finish(true);
-          } else {
-            this.lastError = this.lastError || (alive
-              ? `Tor did not finish bootstrapping within ${Math.round(BOOTSTRAP_TIMEOUT_MS / 1000)}s.`
-              : 'Tor process exited before bootstrapping finished.');
-            if (!this.stoppingIntentionally) {
-              this.status = 'failed';
-              this._emit({ status: 'failed', error: this.lastError });
-            }
-            finish(false);
-          }
-        } catch {
-          finish(false);
-        }
+      // Bounded bootstrap wait. Never mark running just because the SOCKS
+      // port accepts TCP: Tor opens SocksPort while still at 0-99%.
+      const timeout = setTimeout(() => {
+        const alive = child.exitCode === null && !child.killed;
+        finish({ phase: 'timeout', alive });
       }, BOOTSTRAP_TIMEOUT_MS);
       timeout.unref?.();
       child.once('close', () => clearTimeout(timeout));
     });
 
-    const ok = await readyPromise;
+    if (outcome.phase === 'bootstrapped') {
+      this.status = 'starting';
+      this._emit({ status: 'starting', torBootstrapped: 100 });
+      // 100% bootstrap is necessary but not sufficient: verify real egress
+      // through the Tor SocksPort before declaring Connected.
+      const verified = await this._verifyEgress();
+      if (this.status === 'stopped' || this.stoppingIntentionally) {
+        return {
+          success: false,
+          status: 'stopped',
+          binary: this.binary,
+          torPort: this.torPort,
+          error: null,
+        };
+      }
+      const alive = Boolean(this.child) && !this.stoppingIntentionally;
+      if (verified.ok && alive) {
+        this.status = 'running';
+        this.bootstrapped = 100;
+        if (verified.ip) this.exitIp = verified.ip;
+        this.lastError = null;
+        this._emit({
+          status: 'running',
+          torBootstrapped: 100,
+          exitIp: this.exitIp || null,
+        });
+        return { success: true, status: 'running', binary: this.binary, torPort: this.torPort, error: null };
+      }
+      const message = verified.ok
+        ? 'Tor exited before egress verification completed.'
+        : (verified.error || 'Tor egress verification failed.');
+      await this._failAndStop(message);
+      return {
+        success: false,
+        status: this.status,
+        binary: this.binary,
+        torPort: this.torPort,
+        error: this.lastError,
+      };
+    }
 
-    if (!ok && this.status !== 'running' && !this.stoppingIntentionally) {
-      // Couldn't confirm bootstrap; don't leave a half-started process.
+    if (outcome.phase === 'timeout') {
+      const percent = Math.max(0, Math.min(99, this.bootstrapped));
+      const message = outcome.alive
+        ? `Tor bootstrap stalled at ${percent}% — direct Tor may be blocked on this network.`
+        : 'Tor process exited before bootstrapping finished.';
+      console.warn('[Tor] bootstrap timeout:', message, this._logTail.slice(-5).join(' | '));
+      await this._failAndStop(message);
+      return {
+        success: false,
+        status: this.status,
+        binary: this.binary,
+        torPort: this.torPort,
+        error: this.lastError,
+      };
+    }
+
+    // Spawn error / unexpected exit during startup.
+    if (!this.stoppingIntentionally && !outcome.intentional) {
       await this._stopChild();
       if (this.status === 'starting') {
         this.status = 'failed';
-        this.lastError = this.lastError || 'Tor failed to start.';
-        this._emit({ status: 'failed', error: this.lastError });
+        this.lastError = this.lastError || outcome.error || 'Tor failed to start.';
+        this._emit({ status: 'failed', error: this.lastError, torBootstrapped: this.bootstrapped });
       }
     }
 
     return {
-      success: this.status === 'running',
+      success: false,
       status: this.status,
       binary: this.binary,
       torPort: this.torPort,
-      error: this.status === 'running' ? null : (this.lastError || undefined),
+      error: this.lastError || outcome.error || 'Tor failed to start.',
     };
+  }
+
+  async _failAndStop(message) {
+    console.error('[Tor] start failed:', message);
+    this.stoppingIntentionally = true;
+    try { await this._stopChild(); } catch { /* ignore */ }
+    clearStaleDataLock();
+    this.stoppingIntentionally = false;
+    this.status = 'failed';
+    this.lastError = message;
+    this.exitIp = null;
+    this.country = null;
+    this._emit({
+      status: 'failed',
+      error: message,
+      torBootstrapped: this.bootstrapped,
+    });
+  }
+
+  async _verifyEgress() {
+    const targets = [
+      { targetHost: 'api.ipify.org', path: '/?format=json' },
+      { targetHost: 'www.cloudflare.com', path: '/cdn-cgi/trace' },
+    ];
+    let lastError = null;
+    for (const target of targets) {
+      try {
+        const result = await probeSocks5Https({
+          proxyHost: SOCKS_HOST,
+          proxyPort: this.torPort,
+          targetHost: target.targetHost,
+          targetPort: 443,
+          path: target.path,
+          timeoutMs: 15000,
+        });
+        if (result.status !== 200) {
+          lastError = `Tor egress probe returned HTTP ${result.status}`;
+          continue;
+        }
+        let ip = null;
+        try {
+          const data = JSON.parse(result.body);
+          if (data && data.ip) ip = String(data.ip);
+        } catch { /* trace endpoint is not JSON */ }
+        if (!ip) {
+          const match = result.body.match(/(?:^|\n)ip=([^\r\n]+)/);
+          if (match) ip = match[1].trim();
+        }
+        return { ok: true, ip };
+      } catch (err) {
+        lastError = err && err.message ? err.message : 'Tor egress probe failed';
+      }
+    }
+    return { ok: false, error: lastError || 'Tor egress verification failed' };
   }
 
   async _stop() {
@@ -462,6 +749,7 @@ class TorManager {
 
     this.child = null;
     this.process = null;
+    clearStaleDataLock();
     this.status = 'stopped';
     this.bootstrapped = 0;
     this.exitIp = null;      // EXIT IP: —
@@ -485,6 +773,7 @@ class TorManager {
     await terminateChild(child, { graceMs: KILL_GRACE_MS });
     this.child = null;
     this.process = null;
+    clearStaleDataLock();
   }
 
   /* ---- exit IP (background; never blocks toggle) ---- */
@@ -493,6 +782,7 @@ class TorManager {
       const { session, net } = require('electron');
       const checkSession = session.fromPartition('temp:tor-exit-ip', { cache: false });
       await checkSession.setProxy({ mode: 'fixed_servers', proxyRules: `socks5://${SOCKS_HOST}:${this.torPort}` });
+      try { await checkSession.closeAllConnections?.(); } catch { /* ignore */ }
       const controller = new AbortController();
       const t = setTimeout(() => controller.abort(), 12000);
       let ip = null;
@@ -506,6 +796,7 @@ class TorManager {
         clearTimeout(t);
       }
       try { await checkSession.setProxy({ mode: 'direct' }); } catch { /* ignore */ }
+      try { await checkSession.closeAllConnections?.(); } catch { /* ignore */ }
       try { await checkSession.clearStorageData(); } catch { /* ignore */ }
 
       if (ip && !this.stoppingIntentionally && this.status === 'running') {
@@ -547,6 +838,7 @@ module.exports = {
   SOCKS_HOST,
   generateTorrc,
   torBinaryPath,
+  torUserDataBinaryPath,
   platformDir,
   torrcPath,
   torDataDir,

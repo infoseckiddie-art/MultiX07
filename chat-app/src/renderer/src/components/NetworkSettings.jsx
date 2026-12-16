@@ -96,6 +96,7 @@ export default function NetworkSettings() {
   const keyStatus = network.key?.singBoxStatus || 'stopped';
   const singBoxMissing = keyStatus === 'binary_missing';
   const warpConnected = warp.status === 'connected';
+  const globalWarpConnected = activeMode === 'multix_vpn' && warp.status === 'connected';
   const warpConnecting = warp.status === 'connecting';
   const warpInstalling = warp.status === 'installing';
   const warpNotInstalled = warp.status === 'not_installed';
@@ -106,12 +107,13 @@ export default function NetworkSettings() {
   const keyConnecting = activeMode === 'access_key' && (keyStatus === 'starting' || keyBusy);
   const torConnected = activeMode === 'tor' && tor.status === 'running';
   const torConnecting = tor.status === 'starting';
+  const torFailed = tor.status === 'failed' || tor.status === 'unavailable';
   const customConnected = activeMode === 'custom';
   const anyActive = activeMode !== 'direct';
   const connecting = (activeMode === 'multix_vpn' && warpBusyState) || keyConnecting || (activeMode === 'tor' && torConnecting);
   const bootstrapped = Math.max(0, Math.min(100, Number(tor.bootstrapped) || 0));
 
-  const statusLabel = warpConnected
+  const statusLabel = globalWarpConnected
     ? 'Connected'
     : keyConnected
       ? 'Connected'
@@ -120,6 +122,7 @@ export default function NetworkSettings() {
         : customConnected
           ? 'Connected'
           : null;
+  const activeReady = Boolean(statusLabel);
   const activeLabel = activeMode === 'multix_vpn'
     ? 'MultiX VPN'
     : activeMode === 'access_key'
@@ -363,9 +366,10 @@ export default function NetworkSettings() {
       if (!result?.success) {
         setErrors((prev) => ({
           ...prev,
-          tor: result?.reason === 'binary_missing'
-            ? 'Tor binary is not available for this platform.'
-            : (result?.error || 'Tor failed to start.'),
+          tor: result?.error
+            || (result?.reason === 'binary_missing'
+              ? 'Tor binary is not available for this platform.'
+              : 'Tor failed to start.'),
         }));
       }
     } finally {
@@ -428,6 +432,11 @@ export default function NetworkSettings() {
       <StatusDot tone="success" />
       {statusLabel}
     </Badge>
+  ) : anyActive ? (
+    <Badge variant="danger">
+      <StatusDot tone="danger" />
+      {activeLabel} unavailable
+    </Badge>
   ) : (
     <Badge variant="neutral">
       <StatusDot tone="muted" />
@@ -443,7 +452,10 @@ export default function NetworkSettings() {
     >
       <div className="flex flex-col gap-3 rounded-xl border border-line bg-panel/60 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex min-w-0 items-center gap-2.5">
-          <StatusDot tone={anyActive ? 'success' : 'muted'} pulse={connecting} />
+          <StatusDot
+            tone={!anyActive ? 'muted' : connecting ? 'warning' : activeReady ? 'success' : 'danger'}
+            pulse={connecting}
+          />
           <span className="truncate text-xs font-medium text-ink">{routeLabel}</span>
           <span className="h-4 w-px flex-shrink-0 bg-line" aria-hidden="true" />
           <button
@@ -497,6 +509,7 @@ export default function NetworkSettings() {
           const Icon = tab.icon;
           const selected = selectedTab === tab.value;
           const tabActive = activeMode === tab.value && tab.value !== 'direct';
+          const tabTone = activeReady ? 'bg-success' : connecting ? 'bg-warning' : 'bg-danger';
           const locked = tab.value === 'multix_vpn' && !isPro;
           return (
             <button
@@ -513,7 +526,7 @@ export default function NetworkSettings() {
               <Icon className="hidden h-3.5 w-3.5 flex-shrink-0 sm:block" aria-hidden="true" />
               <span className="truncate">{tab.label}</span>
               {locked ? <Lock className="h-3 w-3 flex-shrink-0 text-ink-muted" aria-hidden="true" /> : null}
-              {tabActive ? <span className="h-1.5 w-1.5 flex-shrink-0 rounded-full bg-success" aria-label="Active" /> : null}
+              {tabActive ? <span className={cn('h-1.5 w-1.5 flex-shrink-0 rounded-full', tabTone)} aria-label="Active" /> : null}
             </button>
           );
         })}
@@ -816,9 +829,9 @@ export default function NetworkSettings() {
               </span>
               <p className="text-[13px] font-semibold text-ink">Tor</p>
             </div>
-            <Badge variant={torConnecting ? 'warning' : torConnected ? 'success' : 'neutral'}>
-              {torConnecting ? <Spinner size="xs" /> : <StatusDot tone={torConnected ? 'success' : 'muted'} />}
-              {torConnecting ? 'Connecting…' : torConnected ? 'Connected' : 'Disconnected'}
+            <Badge variant={torConnecting ? 'warning' : torConnected ? 'success' : torFailed ? 'danger' : 'neutral'}>
+              {torConnecting ? <Spinner size="xs" /> : <StatusDot tone={torConnected ? 'success' : torFailed ? 'danger' : 'muted'} />}
+              {torConnecting ? 'Connecting…' : torConnected ? 'Connected' : torFailed ? (tor.status === 'unavailable' ? 'Unavailable' : 'Failed') : 'Disconnected'}
             </Badge>
           </div>
 

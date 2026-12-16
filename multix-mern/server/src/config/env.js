@@ -26,6 +26,7 @@ const trustProxy = z
 
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
+  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).optional(),
   PORT: z.coerce.number().int().positive().default(5000),
   TRUST_PROXY: trustProxy,
   MONGODB_URI: z.string().default('mongodb://127.0.0.1:27017/multix'),

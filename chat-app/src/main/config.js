@@ -221,7 +221,7 @@ const WARP_PROXY_PORT = (() => {
 // never be surfaced to the renderer. Override via env or edit this default.
 const MULTIX_VPN_ENGINE_BASE_URL = (
   process.env.MULTIX_VPN_ENGINE_BASE_URL
-  || 'https://github.com/pufferffish/wireproxy/releases/latest/download'
+  || 'https://github.com/windtf/wireproxy/releases/latest/download'
 ).replace(/\/+$/, '');
 
 // Outgoing / incoming translator languages.

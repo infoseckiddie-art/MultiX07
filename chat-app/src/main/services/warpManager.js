@@ -27,34 +27,49 @@ const {
   isPortOpen,
   sleep,
   terminateChild,
+  waitForPortFree,
 } = require('./processUtils');
+const { probeSocks5Https } = require('./socksProbe');
 const config = require('../config');
 
 const PROXY_HOST = config.WARP_PROXY_HOST || '127.0.0.1';
 const PROXY_PORT = config.WARP_PROXY_PORT || 40000;
-const CONNECT_TIMEOUT_MS = 25000;
+const PORT_OPEN_TIMEOUT_MS = 10000;
+const ENDPOINT_PROBE_WINDOW_MS = 15000;
 const STATUS_POLL_MS = 250;
 const DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000;
 const INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
 const REGISTER_TIMEOUT_MS = 25000;
 const MAX_REDIRECTS = 5;
 
-const DEFAULT_ENGINE_BASE_URL = 'https://github.com/pufferffish/wireproxy/releases/latest/download';
+// Cloudflare WARP edge endpoints/ports. Restrictive ISPs frequently block UDP
+// 2408, so on a failed handshake we rotate through these before giving up.
+const ENDPOINT_FALLBACKS = [
+  'engage.cloudflareclient.com:2408',
+  '162.159.192.1:2408',
+  '162.159.193.1:2408',
+  '162.159.195.1:500',
+  '188.114.96.1:2408',
+  '188.114.97.1:1701',
+  '162.159.192.1:4500',
+];
+
+const DEFAULT_ENGINE_BASE_URL = 'https://github.com/windtf/wireproxy/releases/latest/download';
 const REGISTER_URL = process.env.MULTIX_VPN_REGISTER_URL || 'https://api.cloudflareclient.com/v0a2158/reg';
 const ENGINE_BINARY_BASENAME = 'multix-vpn-engine';
 
 const PLATFORM_ARCHIVES = {
   linux: {
-    x64: 'linux_amd64.tar.gz',
-    arm64: 'linux_arm64.tar.gz',
+    x64: 'wireproxy_linux_amd64.tar.gz',
+    arm64: 'wireproxy_linux_arm64.tar.gz',
   },
   win32: {
-    x64: 'windows_amd64.zip',
-    arm64: 'windows_arm64.zip',
+    x64: 'wireproxy_windows_amd64.tar.gz',
+    arm64: 'wireproxy_windows_arm64.tar.gz',
   },
   darwin: {
-    x64: 'darwin_amd64.tar.gz',
-    arm64: 'darwin_arm64.tar.gz',
+    x64: 'wireproxy_darwin_amd64.tar.gz',
+    arm64: 'wireproxy_darwin_arm64.tar.gz',
   },
 };
 
@@ -99,6 +114,15 @@ function credentialsPath() {
 
 function configPath() {
   return path.join(runtimeConfigDir(), 'multix-vpn.conf');
+}
+
+function logDiag(message) {
+  const line = `[warpManager] ${new Date().toISOString()} ${String(message || '').trim()}`;
+  try { console.warn(line); } catch { /* ignore */ }
+  try {
+    fs.mkdirSync(runtimeConfigDir(), { recursive: true });
+    fs.appendFileSync(path.join(runtimeConfigDir(), 'engine.log'), `${line}\n`, { mode: 0o600 });
+  } catch { /* diagnostics are best-effort */ }
 }
 
 function isExecutableFile(candidate) {
@@ -176,10 +200,16 @@ function getEngineAssetCandidates() {
   const base = getEngineBaseUrl();
   const names = [target.archive];
 
-  const officialOs = target.os === 'win32' ? 'windows' : target.os;
-  const officialArch = target.arch === 'x64' ? 'amd64' : target.arch;
-  const officialName = `wireproxy_${officialOs}_${officialArch}.tar.gz`;
-  if (!names.includes(officialName)) names.push(officialName);
+  // Legacy archive naming kept as a fallback for older mirrors. Official
+  // releases use wireproxy_<os>_<arch>.tar.gz on every platform (including
+  // Windows, which is tar.gz rather than zip).
+  const legacyOs = target.os === 'win32' ? 'windows' : target.os;
+  const legacyName = `${legacyOs}_${target.arch === 'x64' ? 'amd64' : target.arch}.tar.gz`;
+  if (!names.includes(legacyName)) names.push(legacyName);
+  if (target.os === 'win32') {
+    const legacyZip = `windows_${target.arch === 'x64' ? 'amd64' : target.arch}.zip`;
+    if (!names.includes(legacyZip)) names.push(legacyZip);
+  }
 
   return names.map((name) => ({
     name,
@@ -288,6 +318,55 @@ function cleanValue(value) {
   return String(value).trim();
 }
 
+/**
+ * Normalize a WireGuard endpoint into `host:port`. Cloudflare registration
+ * responses may omit the port or return `:0`; WARP handshakes require a real
+ * port (usually UDP 2408).
+ */
+function normalizeEndpoint(value) {
+  let endpoint = cleanValue(value);
+  if (!endpoint) return 'engage.cloudflareclient.com:2408';
+
+  let host = '';
+  let port = 0;
+  if (endpoint.startsWith('[')) {
+    const close = endpoint.indexOf(']');
+    if (close !== -1) {
+      host = endpoint.slice(0, close + 1);
+      const rest = endpoint.slice(close + 1);
+      if (/^:\d+$/.test(rest)) port = Number(rest.slice(1));
+      else if (rest && rest !== ':') return `${host}:2408`;
+    }
+  } else {
+    const colons = (endpoint.match(/:/g) || []).length;
+    if (colons === 0) {
+      host = endpoint;
+    } else if (colons === 1) {
+      const [h, p] = endpoint.split(':');
+      host = h;
+      port = Number(p);
+    } else {
+      // Bare IPv6 without brackets.
+      host = `[${endpoint}]`;
+    }
+  }
+
+  if (!host) return 'engage.cloudflareclient.com:2408';
+  if (!Number.isInteger(port) || port < 1 || port > 65535) port = 2408;
+  return `${host}:${port}`;
+}
+
+function buildEndpointCandidates(registeredEndpoint) {
+  const candidates = [];
+  const push = (value) => {
+    const normalized = normalizeEndpoint(value);
+    if (normalized && !candidates.includes(normalized)) candidates.push(normalized);
+  };
+  push(registeredEndpoint);
+  for (const fallback of ENDPOINT_FALLBACKS) push(fallback);
+  return candidates;
+}
+
 function normalizeCredentials(raw) {
   if (!raw || typeof raw !== 'object') return null;
 
@@ -355,7 +434,7 @@ function normalizeCredentials(raw) {
     privateKey,
     publicKey: cleanValue(raw.publicKey || raw.public_key || raw.PublicKey),
     peerPublicKey,
-    endpoint,
+    endpoint: normalizeEndpoint(endpoint),
     addressV4: withCidr(addressV4, 32),
     addressV6: addressV6 ? withCidr(addressV6, 128) : '',
   };
@@ -433,10 +512,11 @@ async function ensureCredentials() {
   return credentials;
 }
 
-function generateRuntimeConfig(credentials) {
+function generateRuntimeConfig(credentials, endpointOverride = null) {
   const dir = runtimeConfigDir();
   fs.mkdirSync(dir, { recursive: true });
   const addressLine = [credentials.addressV4, credentials.addressV6].filter(Boolean).join(', ');
+  const endpoint = normalizeEndpoint(endpointOverride || credentials.endpoint);
   const content = [
     '# MultiX VPN runtime configuration.',
     '[Interface]',
@@ -447,7 +527,7 @@ function generateRuntimeConfig(credentials) {
     '',
     '[Peer]',
     `PublicKey = ${credentials.peerPublicKey}`,
-    `Endpoint = ${credentials.endpoint}`,
+    `Endpoint = ${endpoint}`,
     'AllowedIPs = 0.0.0.0/0, ::/0',
     'PersistentKeepalive = 25',
     '',
@@ -460,9 +540,9 @@ function generateRuntimeConfig(credentials) {
   return configPath();
 }
 
-async function ensureRuntimeConfig() {
+async function ensureRuntimeConfig(endpointOverride = null) {
   const credentials = await ensureCredentials();
-  return generateRuntimeConfig(credentials);
+  return generateRuntimeConfig(credentials, endpointOverride);
 }
 
 function downloadFile(url, destPath, onProgress, redirects = 0) {
@@ -707,6 +787,9 @@ class WarpManager {
     this.initiatedByApp = false;
     this.child = null;
     this._stopping = false;
+    this._rotating = false;
+    this._lastProcessLog = '';
+    this._lastExit = null;
     this.lock = new SerialLock();
     this.emitter = null;
   }
@@ -785,7 +868,7 @@ class WarpManager {
       available: Boolean(this.binary),
       host: this.host,
       port: this.port,
-      proxyUrl: `socks5h://${this.host}:${this.port}`,
+      proxyUrl: `socks5://${this.host}:${this.port}`,
       initiatedByApp: this.initiatedByApp,
       progress: this.progress,
       error: this.status === 'error' ? sanitizeMessage(this.error || FRIENDLY.connect_failed) : null,
@@ -867,7 +950,8 @@ class WarpManager {
 
     try {
       await this._installBinary();
-    } catch {
+    } catch (err) {
+      logDiag(`install/connect failed: ${err && err.message ? err.message : String(err)}`);
       this.binary = resolveEngineBinary();
       return this._fail('install_failed', FRIENDLY.setup_failed);
     }
@@ -881,15 +965,18 @@ class WarpManager {
       let spawnError = null;
       let child;
       this._stopping = false;
+      this._lastProcessLog = '';
+      this._lastExit = null;
 
       try {
         child = spawn(binary, ['-c', configPath(), '-s'], {
           cwd: path.dirname(binary),
           windowsHide: true,
-          stdio: ['ignore', 'ignore', 'ignore'],
+          stdio: ['ignore', 'pipe', 'pipe'],
           env: { ...process.env },
         });
       } catch (error) {
+        logDiag(`spawn threw: ${error && error.message ? error.message : String(error)}`);
         reject(error);
         return;
       }
@@ -900,8 +987,23 @@ class WarpManager {
         reject(error);
       };
 
+      const capture = (stream) => {
+        if (!stream) return;
+        stream.on('data', (chunk) => {
+          const text = String(chunk || '');
+          if (!text) return;
+          this._lastProcessLog = `${this._lastProcessLog}${text}`.slice(-8192);
+          const trimmed = text.trim();
+          if (trimmed) logDiag(`engine output: ${trimmed.slice(0, 2000)}`);
+        });
+        stream.on('error', () => { /* diagnostics stream closed */ });
+      };
+      capture(child.stdout);
+      capture(child.stderr);
+
       child.once('error', (error) => {
         spawnError = error;
+        logDiag(`spawn error: ${error && error.message ? error.message : String(error)}`);
         if (this.child === child) this.child = null;
         fail(error);
       });
@@ -913,10 +1015,12 @@ class WarpManager {
         resolve(child);
       });
 
-      child.once('exit', () => {
+      child.once('exit', (code, signal) => {
+        this._lastExit = { code, signal };
         if (this.child === child) {
           this.child = null;
-          if (!this._stopping && !spawnError && (this.status === 'connected' || this.status === 'connecting')) {
+          if (!this._stopping && !this._rotating && !spawnError && (this.status === 'connected' || this.status === 'connecting')) {
+            logDiag(`engine exited unexpectedly code=${code} signal=${signal || 'none'} output=${this._lastProcessLog.slice(-2000)}`);
             this.status = 'error';
             this.progress = 0;
             this.error = FRIENDLY.connect_failed;
@@ -935,8 +1039,70 @@ class WarpManager {
     this._stopping = true;
     if (child) {
       try { await terminateChild(child); } catch { /* ignore */ }
+      // wireproxy releases its local bind address asynchronously on exit;
+      // wait so an immediate endpoint retry can bind the same port.
+      try {
+        await waitForPortFree(this.port, this.host, { retries: 15, delayMs: 100 });
+      } catch { /* ignore */ }
     }
     this._stopping = false;
+  }
+
+  async _waitForPortOpen(timeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (!this.child) return false;
+      if (await isPortOpen(this.port, this.host, 600)) return true;
+      await sleep(STATUS_POLL_MS);
+    }
+    return false;
+  }
+
+  /**
+   * Verify the local SOCKS5 engine actually egresses through WARP. A listening
+   * port is NOT proof: wireproxy binds 127.0.0.1:40000 before the WireGuard
+   * handshake completes. We require a real HTTPS request through the SOCKS5
+   * proxy to Cloudflare's trace endpoint reporting `warp=on`.
+   */
+  async _probeEgress(timeoutMs = ENDPOINT_PROBE_WINDOW_MS) {
+    const startedAt = Date.now();
+    let lastError = null;
+    while (Date.now() - startedAt < timeoutMs) {
+      const remaining = timeoutMs - (Date.now() - startedAt);
+      try {
+        const result = await probeSocks5Https({
+          proxyHost: this.host,
+          proxyPort: this.port,
+          targetHost: 'cloudflare.com',
+          targetPort: 443,
+          path: '/cdn-cgi/trace',
+          timeoutMs: Math.min(8000, Math.max(1500, remaining)),
+        });
+        if (result.status !== 200) {
+          lastError = `egress probe returned HTTP ${result.status}`;
+        } else if (/(^|\n)warp=on(\r?\n|$)/.test(result.body)) {
+          return { success: true };
+        } else {
+          lastError = 'WARP handshake did not complete';
+        }
+      } catch (err) {
+        lastError = err && err.message ? err.message : 'egress probe failed';
+      }
+      await sleep(400);
+    }
+    return { success: false, error: lastError || 'egress probe timed out' };
+  }
+
+  _markConnected() {
+    this.status = 'connected';
+    this.progress = 100;
+    this.error = null;
+    this._emit();
+    return {
+      success: true,
+      status: 'connected',
+      proxyUrl: `socks5://${this.host}:${this.port}`,
+    };
   }
 
   async _connect({ allowInstall = true } = {}) {
@@ -948,7 +1114,13 @@ class WarpManager {
 
     if (this.status === 'connected' && this.child) {
       const open = await isPortOpen(this.port, this.host, 600);
-      if (open) return { success: true, status: 'connected', proxyUrl: `socks5h://${this.host}:${this.port}` };
+      if (open) {
+        const probe = await this._probeEgress(5000);
+        if (probe.success) {
+          return { success: true, status: 'connected', proxyUrl: `socks5://${this.host}:${this.port}` };
+        }
+        logDiag(`cached engine failed egress probe: ${probe.error || 'unknown'}`);
+      }
     }
 
     this.status = 'connecting';
@@ -956,46 +1128,82 @@ class WarpManager {
     this.error = null;
     this._emit();
 
+    let lastError = null;
     try {
       await this._stopEngine();
-      await ensureRuntimeConfig();
+      const credentials = await ensureCredentials();
+      const endpoints = buildEndpointCandidates(credentials.endpoint);
 
-      await this._spawnEngine(binary);
-      this.initiatedByApp = true;
+      this._rotating = true;
+      try {
+        for (const endpoint of endpoints) {
+          await this._stopEngine();
+          const portFree = await waitForPortFree(this.port, this.host, { retries: 12, delayMs: 120 });
+          if (!portFree) {
+            // Something is already listening (perhaps a healthy engine left by
+            // a previous session). Verify it before treating this as a conflict.
+            const existing = await this._probeEgress(6000);
+            if (existing.success) {
+              this.initiatedByApp = false;
+              return this._markConnected();
+            }
+            lastError = `local SOCKS port ${this.port} is already in use`;
+            break;
+          }
 
-      const deadline = Date.now() + CONNECT_TIMEOUT_MS;
-      let ready = false;
-      let died = false;
-      while (Date.now() < deadline) {
-        if (!this.child) {
-          died = true;
-          break;
+          generateRuntimeConfig(credentials, endpoint);
+          try {
+            await this._spawnEngine(binary);
+          } catch (err) {
+            logDiag(`spawn failed for ${endpoint}: ${err && err.message ? err.message : String(err)}`);
+            lastError = 'engine failed to start';
+            continue;
+          }
+          this.initiatedByApp = true;
+
+          const portOpen = await this._waitForPortOpen(PORT_OPEN_TIMEOUT_MS);
+          if (!portOpen) {
+            logDiag(`local SOCKS port did not open for ${endpoint}; exit=${JSON.stringify(this._lastExit)} output=${this._lastProcessLog.slice(-2000)}`);
+            await this._stopEngine();
+            this.initiatedByApp = false;
+            lastError = 'local SOCKS port did not open';
+            continue;
+          }
+
+          const probe = await this._probeEgress(ENDPOINT_PROBE_WINDOW_MS);
+          if (probe.success) {
+            return this._markConnected();
+          }
+
+          lastError = probe.error || 'WARP handshake did not complete';
+          logDiag(`egress probe failed for ${endpoint}: ${lastError}`);
+          await this._stopEngine();
+          this.initiatedByApp = false;
         }
-        if (await isPortOpen(this.port, this.host, 600)) {
-          ready = true;
-          break;
-        }
-        await sleep(STATUS_POLL_MS);
+      } finally {
+        this._rotating = false;
       }
 
-      if (!ready) {
-        await this._stopEngine();
-        this.initiatedByApp = false;
-        return died
-          ? this._fail('connect_failed', FRIENDLY.connect_failed)
-          : this._fail('unreachable', FRIENDLY.unreachable);
-      }
+      await this._stopEngine();
+      this.initiatedByApp = false;
 
-      this.status = 'connected';
-      this.progress = 100;
-      this.error = null;
-      this._emit();
-      return {
-        success: true,
-        status: 'connected',
-        proxyUrl: `socks5h://${this.host}:${this.port}`,
-      };
-    } catch {
+      const portConflict = /port .* in use/i.test(String(lastError || ''));
+      if (lastError) {
+        try { console.warn('[warpManager] connect failed:', sanitizeMessage(lastError)); } catch { /* ignore */ }
+      }
+      if (portConflict) {
+        return this._fail(
+          'port_conflict',
+          `MultiX VPN could not start because local port ${this.port} is already in use. Close other VPN instances and retry.`
+        );
+      }
+      return this._fail(
+        'handshake_failed',
+        'MultiX VPN handshake timed out — UDP may be blocked by your ISP/network. Try a different network or retry.'
+      );
+    } catch (err) {
+      logDiag(`connect failed: ${err && err.message ? err.message : String(err)}`);
+      this._rotating = false;
       await this._stopEngine();
       this.initiatedByApp = false;
       return this._fail('connect_failed', FRIENDLY.connect_failed);
@@ -1016,7 +1224,8 @@ class WarpManager {
 
   disconnect() {
     return this.lock.run(async () => {
-      if (!this.initiatedByApp && !this.child) {
+      const resetError = this.status === 'error' || this.status === 'connecting' || this.status === 'installing';
+      if (!this.initiatedByApp && !this.child && !resetError) {
         return { success: true, skipped: true, status: this.status };
       }
       return this._disconnectRaw();
