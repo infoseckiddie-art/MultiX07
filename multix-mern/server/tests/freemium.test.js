@@ -165,7 +165,8 @@ describe('freemium redeem codes', () => {
     expect(item).toBeTruthy();
     expect(item.planSlug).toBe('basic');
     expect(item.subscriptionExpiresAt).toBeNull();
-    expect(item.inviteCode).toBe(invite.code);
+    expect(item.accessKey).toBe(user.inviteCode);
+    expect(item.createdAt).toBeTruthy();
     expect(item.latestInviteCode).toMatchObject({
       code: invite.code,
       plan: 'pro',

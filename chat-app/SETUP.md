@@ -95,7 +95,7 @@ MULTIX_API_URL=https://api.example.com/api/v1 ./release/linux-unpacked/multix07
 AppImage:
 
 ```bash
-MULTIX_API_URL=https://api.example.com/api/v1 ./release/MultiX-2.0.0.AppImage
+MULTIX_API_URL=https://api.example.com/api/v1 ./release/MultiX-2.0.1.AppImage
 ```
 
 These values are read at runtime. Restart the app after changing them. CI/release builds may also set `MULTIX_API_URL` when running `npm run build`; electron-vite injects it as a build-time fallback (runtime env still wins). If you edit `src/main/config.js`, rebuild the app.
@@ -411,14 +411,14 @@ npm run dist:deb
 Existing artifacts in this workspace:
 
 ```text
-release/MultiX-2.0.0.AppImage
-release/multix07_2.0.0_amd64.deb
+release/MultiX-2.0.1.AppImage
+release/multix07_2.0.1_amd64.deb
 ```
 
 Install the `.deb`:
 
 ```bash
-sudo apt install ./release/multix07_2.0.0_amd64.deb
+sudo apt install ./release/multix07_2.0.1_amd64.deb
 ```
 
 Launch:
@@ -436,8 +436,8 @@ sudo apt remove multix07
 Run the AppImage:
 
 ```bash
-chmod +x release/MultiX-2.0.0.AppImage
-./release/MultiX-2.0.0.AppImage
+chmod +x release/MultiX-2.0.1.AppImage
+./release/MultiX-2.0.1.AppImage
 ```
 
 The `.deb` installs the application under `/opt/MultiX/`, with desktop entry `Name=MultiX` and executable `/opt/MultiX/multix07`.

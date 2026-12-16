@@ -5,14 +5,16 @@
 ============================================================= */
 
 import { useEffect, useRef, useState } from 'react';
-import { Trash2, ArrowLeftRight } from 'lucide-react';
+import { Trash2, ArrowLeftRight, Globe2, Crown, ChevronDown, Lock, ShieldCheck, KeyRound, X } from 'lucide-react';
 import { PLATFORMS } from '@renderer/config/platforms';
 import { OUTGOING_LANGUAGES, INCOMING_LANGUAGES } from '@renderer/config/languages';
 import { useUiStore } from '@renderer/store/useUiStore';
+import { useSystemStore } from '@renderer/store/useSystemStore';
 import { cn } from '@renderer/utils/cn';
 import PlatformIcon from '@renderer/components/ui/PlatformIcon';
 import StatusDot from '@renderer/components/ui/StatusDot';
 import LanguageDropdown from '@renderer/components/ui/LanguageDropdown';
+import Badge from '@renderer/components/ui/Badge';
 
 export default function AccountCard({
   account,
@@ -26,8 +28,19 @@ export default function AccountCard({
   onTranslatorChange,
   onOutgoingChange,
   onIncomingChange,
+  isPro = false,
 }) {
   const translatorDefaults = useUiStore((state) => state.translatorDefaults);
+  const openModal = useUiStore((state) => state.openModal);
+  const globalMode = useSystemStore((state) => state.network.mode);
+  const globalCustom = useSystemStore((state) => state.network.custom);
+  const activeKeyId = useSystemStore((state) => state.network.key?.activeKeyId);
+  const accountOverrides = useSystemStore((state) => state.network.accountOverrides);
+  const setAccountMode = useSystemStore((state) => state.setAccountMode);
+  const clearAccountMode = useSystemStore((state) => state.clearAccountMode);
+  const [netOpen, setNetOpen] = useState(false);
+  const [netBusy, setNetBusy] = useState(null);
+  const [netError, setNetError] = useState(null);
   const [note, setNote] = useState(account.note || '');
   const [noteFocused, setNoteFocused] = useState(false);
   const noteRef = useRef(null);
@@ -43,6 +56,68 @@ export default function AccountCard({
   const isWhatsApp = platform === 'whatsapp';
   const translatorEnabled = isWhatsApp ? true : Boolean(settings.enabled);
   const statusTone = status === 'ready' ? 'success' : status === 'loading' ? 'warning' : status === 'error' ? 'danger' : 'muted';
+
+  const override = accountOverrides?.[account.accountId] || account.network || null;
+  const accountMode = override && override.mode ? override.mode : 'inherit';
+  const effectiveMode = accountMode !== 'inherit' ? accountMode : (globalMode || 'direct');
+  const routeLabel = accountMode === 'inherit'
+    ? 'Global'
+    : accountMode === 'multix_vpn'
+      ? 'VPN'
+      : accountMode === 'access_key'
+        ? 'Access Key'
+        : accountMode === 'tor'
+          ? 'Tor'
+          : accountMode === 'custom'
+            ? 'Custom'
+            : 'Direct';
+  const routeTone = effectiveMode === 'direct' ? 'neutral' : 'success';
+
+  const chooseAccountMode = async (mode) => {
+    setNetError(null);
+    if (mode === 'multix_vpn' && !isPro) {
+      setNetOpen(false);
+      openModal('vpnProRequired');
+      return;
+    }
+    if (mode === 'custom' && !globalCustom && !override?.custom) {
+      setNetError('Configure a global custom proxy first.');
+      return;
+    }
+    if (mode === 'access_key' && !activeKeyId) {
+      setNetError('Add an access key in Network settings first.');
+      return;
+    }
+    setNetBusy(mode);
+    try {
+      const result = await setAccountMode(account.accountId, account.partitionName, mode);
+      if (result?.code === 'PRO_REQUIRED') {
+        setNetOpen(false);
+        openModal('vpnProRequired');
+        return;
+      }
+      if (result && result.success === false) {
+        setNetError(result.error || result.message || 'Could not update route.');
+        return;
+      }
+      setNetOpen(false);
+    } catch (err) {
+      setNetError(err?.message || 'Could not update route.');
+    } finally {
+      setNetBusy(null);
+    }
+  };
+
+  const resetAccountRoute = async () => {
+    setNetError(null);
+    setNetBusy('inherit');
+    try {
+      await clearAccountMode(account.accountId, account.partitionName);
+      setNetOpen(false);
+    } finally {
+      setNetBusy(null);
+    }
+  };
 
   useEffect(() => {
     if (!noteFocused) setNote(account.note || '');
@@ -101,6 +176,21 @@ export default function AccountCard({
                 {unread > 99 ? '99+' : unread}
               </span>
             ) : null}
+            <button
+              type="button"
+              onClick={(event) => { event.stopPropagation(); setNetOpen((open) => !open); }}
+              onMouseDown={(event) => event.stopPropagation()}
+              title="Per-account network route"
+              aria-label={`Network route: ${routeLabel}. Click to change.`}
+              aria-expanded={netOpen}
+              className="mx-focus-ring inline-flex flex-shrink-0 items-center gap-0.5 rounded-md"
+            >
+              <Badge variant={routeTone} size="xs">
+                <Globe2 className="h-2.5 w-2.5" aria-hidden="true" />
+                {routeLabel}
+                <ChevronDown className="h-2.5 w-2.5" aria-hidden="true" />
+              </Badge>
+            </button>
           </div>
           {account.note && !noteFocused ? (
             <p className="mt-0.5 truncate pl-3.5 text-[10px] leading-4 text-ink-muted">{account.note}</p>
@@ -118,6 +208,58 @@ export default function AccountCard({
           <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
       </div>
+
+      {netOpen ? (
+        <div
+          className="mx-2.5 mb-2 min-w-0 rounded-md border border-line bg-panel/90 p-1.5"
+          onClick={(event) => event.stopPropagation()}
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          <div className="mb-1 flex items-center justify-between gap-2 px-1">
+            <span className="text-[10px] font-semibold uppercase tracking-wide text-ink-muted">Account route</span>
+            <button
+              type="button"
+              onClick={() => setNetOpen(false)}
+              aria-label="Close account route menu"
+              className="mx-focus-ring rounded p-0.5 text-ink-muted hover:text-ink"
+            >
+              <X className="h-3 w-3" aria-hidden="true" />
+            </button>
+          </div>
+          <div className="space-y-0.5">
+            {[
+              { value: 'inherit', label: `Use global (${globalMode === 'multix_vpn' ? 'MultiX VPN' : globalMode === 'access_key' ? 'Access Key' : globalMode === 'direct' ? 'Direct' : globalMode === 'tor' ? 'Tor' : 'Custom'})`, icon: Globe2 },
+              { value: 'direct', label: 'Direct', icon: Globe2 },
+              { value: 'multix_vpn', label: 'MultiX VPN', icon: Crown, pro: true },
+              { value: 'access_key', label: 'Access Key', icon: KeyRound },
+              { value: 'tor', label: 'Tor', icon: ShieldCheck },
+              { value: 'custom', label: 'Custom Proxy', icon: Lock },
+            ].map((option) => {
+              const Icon = option.icon;
+              const selected = accountMode === option.value;
+              const locked = option.pro && !isPro;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  disabled={Boolean(netBusy)}
+                  onClick={() => (option.value === 'inherit' ? resetAccountRoute() : chooseAccountMode(option.value))}
+                  className={cn(
+                    'mx-focus-ring flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left text-[11px] transition-colors disabled:opacity-60',
+                    selected ? 'bg-accent-soft font-medium text-ink' : 'text-ink-secondary hover:bg-subtle hover:text-ink'
+                  )}
+                >
+                  <Icon className="h-3 w-3 flex-shrink-0" aria-hidden="true" />
+                  <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                  {locked ? <Lock className="h-2.5 w-2.5 flex-shrink-0 text-ink-muted" aria-hidden="true" /> : null}
+                  {netBusy === option.value ? <span className="text-[9px] text-ink-muted">…</span> : null}
+                </button>
+              );
+            })}
+          </div>
+          {netError ? <p className="mt-1 px-1 text-[10px] leading-4 text-danger-strong">{netError}</p> : null}
+        </div>
+      ) : null}
 
       {showsTranslator ? (
         <div className="mx-2.5 mb-2 min-w-0 rounded-md border border-line bg-panel/80 px-1.5 py-1.5" onClick={(event) => event.stopPropagation()}>

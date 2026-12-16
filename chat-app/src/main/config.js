@@ -10,9 +10,9 @@ const { normalizeBaseUrl, requireSecureHttpUrl } = require('./urlSecurity');
 // so update checks cannot drift from the installed build.
 const APP_VERSION = (() => {
   try {
-    return app.getVersion() || '2.0.0';
+    return app.getVersion() || '2.0.1';
   } catch {
-    return '2.0.0';
+    return '2.0.1';
   }
 })();
 
@@ -29,25 +29,38 @@ function isPackagedApp() {
 
 const IS_PACKAGED = isPackagedApp();
 
+// Explicit packaged development builds. `MULTIX_BUILD_MODE=development` is
+// injected at compile time by electron.vite.config.mjs so a `.deb` can target
+// the local multix-mern backend without masquerading as a production release.
+const BUILD_MODE = String(import.meta.env?.MULTIX_BUILD_MODE || '').trim().toLowerCase();
+const IS_DEV_BUILD = BUILD_MODE === 'development';
+
 // Base URLs. The MultiX web backend exposes /api/v1, including the
 // desktop invitation-code endpoints. Override via env when proxying.
 const DEFAULT_PROD_API_URL = 'https://multix07.com/api/v1';
 const DEFAULT_DEV_API_URL = 'http://localhost:5000/api/v1';
-const DEFAULT_API_BASE_URL = IS_PACKAGED ? DEFAULT_PROD_API_URL : DEFAULT_DEV_API_URL;
+const BUILD_TIME_DEV_API_URL = normalizeBaseUrl(import.meta.env?.MULTIX_DEV_API_BASE_URL);
+const RESOLVED_DEV_API_URL = BUILD_TIME_DEV_API_URL || DEFAULT_DEV_API_URL;
+// A normal packaged build always stays on production. Only an explicit
+// development build may bake in the local backend default.
+const DEFAULT_API_BASE_URL = IS_DEV_BUILD
+  ? RESOLVED_DEV_API_URL
+  : (IS_PACKAGED ? DEFAULT_PROD_API_URL : DEFAULT_DEV_API_URL);
 
 // Resolution priority:
-//   1. Runtime env `MULTIX_API_URL`
-//   2. Build-time Vite env `MAIN_VITE_API_URL` (injected via electron-vite)
-//   3. Environment-aware default (local dev vs production HTTPS)
+//   1. Runtime env `MULTIX_API_URL` (preferred)
+//   2. Runtime env `API_BASE_URL` (compatibility alias for local test builds)
+//   3. Build-time Vite env `MAIN_VITE_API_URL` (injected via electron-vite)
+//   4. Environment-aware default (local dev vs production HTTPS)
 // Runtime env still wins so CI and operators can override an installed build.
 const BUILD_TIME_API_URL = normalizeBaseUrl(import.meta.env?.MAIN_VITE_API_URL);
 
 const API_BASE_URL = requireSecureHttpUrl(
-  process.env.MULTIX_API_URL || BUILD_TIME_API_URL || DEFAULT_API_BASE_URL,
+  process.env.MULTIX_API_URL || process.env.API_BASE_URL || BUILD_TIME_API_URL || DEFAULT_API_BASE_URL,
   'MULTIX_API_URL'
 );
 
-const MODE = IS_PACKAGED ? 'production' : 'development';
+const MODE = IS_DEV_BUILD ? 'development' : (IS_PACKAGED ? 'production' : 'development');
 console.log(`[MultiX config] mode=${MODE} API_BASE_URL=${API_BASE_URL}`);
 
 const ADS_BASE_URL = process.env.MULTIX_ADS_URL
@@ -197,6 +210,20 @@ const ZOOM_FACTOR = 0.75;
 // Tor SOCKS5 endpoint (dedicated app port; 9050 is left to system Tor).
 const TOR_SOCKS = 'socks5://127.0.0.1:9150';
 
+// MultiX VPN local SOCKS5 proxy endpoint (proxy mode only, loopback).
+const WARP_PROXY_HOST = '127.0.0.1';
+const WARP_PROXY_PORT = (() => {
+  const raw = Number(process.env.MULTIX_WARP_PORT);
+  return Number.isInteger(raw) && raw >= 1 && raw <= 65535 ? raw : 40000;
+})();
+
+// White-labeled MultiX VPN engine release base URL. Internal only and must
+// never be surfaced to the renderer. Override via env or edit this default.
+const MULTIX_VPN_ENGINE_BASE_URL = (
+  process.env.MULTIX_VPN_ENGINE_BASE_URL
+  || 'https://github.com/pufferffish/wireproxy/releases/latest/download'
+).replace(/\/+$/, '');
+
 // Outgoing / incoming translator languages.
 const OUTGOING_LANGUAGES = [
   { code: 'en', label: 'English' },
@@ -258,6 +285,10 @@ module.exports = {
   ADS_POLL_MS,
   ZOOM_FACTOR,
   TOR_SOCKS,
+  WARP_PROXY_HOST,
+  WARP_PROXY_PORT,
+  MULTIX_VPN_ENGINE_BASE_URL,
+  WARP_ENGINE_BASE_URL: MULTIX_VPN_ENGINE_BASE_URL,
   OUTGOING_LANGUAGES,
   INCOMING_LANGUAGES,
   partitionName,

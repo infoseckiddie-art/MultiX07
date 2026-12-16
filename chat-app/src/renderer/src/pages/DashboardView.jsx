@@ -97,7 +97,7 @@ export default function DashboardView({ user, accounts, onQuickAdd, isPro }) {
             </h1>
           </div>
           <div className="flex items-center gap-2 text-[11px] font-medium text-ink-muted">
-            <span className="font-mono tabular-nums">v{appInfo.version || '2.0.0'}</span>
+            <span className="font-mono tabular-nums">v{appInfo.version || '—'}</span>
             <span className="h-1 w-1 rounded-full bg-line-strong" aria-hidden="true" />
             <span>{total} connected · {max === 0 ? 'Unlimited per platform' : `${max} per platform`}</span>
           </div>
@@ -258,7 +258,7 @@ export default function DashboardView({ user, accounts, onQuickAdd, isPro }) {
           </SectionCard>
         </div>
 
-        <SectionCard title="What's new in MultiX" description={`Release notes for v${appInfo.version || '2.0.0'}`} icon={Code2}>
+        <SectionCard title="What's new in MultiX" description={`Release notes for v${appInfo.version || '—'}`} icon={Code2}>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {RELEASE_NOTES.map((note) => (
               <div key={note} className="flex items-start gap-2 rounded-lg border border-line bg-panel/50 px-3 py-2">
@@ -273,7 +273,7 @@ export default function DashboardView({ user, accounts, onQuickAdd, isPro }) {
           <span>MultiX · Manage all your accounts in one place</span>
           <span className="inline-flex items-center gap-1.5">
             <Globe2 className="h-3 w-3" aria-hidden="true" />
-            <span className="font-mono tabular-nums">v{appInfo.version || '2.0.0'}</span>
+            <span className="font-mono tabular-nums">v{appInfo.version || '—'}</span>
           </span>
         </div>
       </div>

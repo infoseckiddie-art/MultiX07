@@ -3,7 +3,7 @@
    Per-platform account list, add action, and collapse control.
 ============================================================= */
 
-import { ChevronLeft, Plus, Lock, ShieldCheck } from 'lucide-react';
+import { ChevronLeft, Plus, Lock, ShieldCheck, KeyRound } from 'lucide-react';
 import { useAccountsStore } from '@renderer/store/useAccountsStore';
 import { useUiStore } from '@renderer/store/useUiStore';
 import { useSystemStore } from '@renderer/store/useSystemStore';
@@ -33,7 +33,7 @@ export default function SubPanel({
   const { setSubPanelCollapsed, openModal, translatorDefaults } = useUiStore();
   const p = PLATFORMS[platform];
   const networkMode = useSystemStore((state) => state.network.mode);
-  const routingScope = useSystemStore((state) => state.network.routingScope);
+  const accountOverrides = useSystemStore((state) => state.network.accountOverrides);
   const count = accounts.length;
   const limitLabel = limit === 0 ? `${count} / ∞` : `${count} / ${limit}`;
 
@@ -127,6 +127,7 @@ export default function SubPanel({
                 <AccountCard
                   key={account.accountId}
                   account={account}
+                  isPro={isPro}
                   platform={platform}
                   active={activeAccountId === account.accountId}
                   status={statusByAccount[account.accountId] || 'idle'}
@@ -149,14 +150,32 @@ export default function SubPanel({
         </div>
 
         <div className="flex items-center gap-1.5 border-t border-line px-3 py-2 text-[10px] font-medium text-ink-muted">
-          <ShieldCheck className="h-3 w-3 text-success-strong" aria-hidden="true" />
+          {networkMode === 'access_key'
+            ? <KeyRound className="h-3 w-3 text-success-strong" aria-hidden="true" />
+            : <ShieldCheck className="h-3 w-3 text-success-strong" aria-hidden="true" />}
           Isolated sessions
-          {(p?.proxy || routingScope === 'all') ? (
-            <span className="ml-auto inline-flex items-center gap-1 text-ink-muted">
-              <span className={`h-1 w-1 rounded-full ${networkMode === 'system' ? 'bg-ink-muted' : 'bg-success'}`} aria-hidden="true" />
-              {networkMode === 'tor' ? 'Tor routed' : networkMode === 'key' ? 'Key routed' : networkMode === 'custom' ? 'Proxy routed'  : routingScope === 'all' ? 'Routed' : 'Isolated'}
-            </span>
-          ) : null}
+          <span className="ml-auto inline-flex items-center gap-1 text-ink-muted">
+            <span
+              className={cn(
+                'h-1 w-1 rounded-full',
+                networkMode === 'direct' && !accounts.some((account) => accountOverrides?.[account.accountId]?.mode && accountOverrides[account.accountId].mode !== 'inherit')
+                  ? 'bg-ink-muted'
+                  : 'bg-success'
+              )}
+              aria-hidden="true"
+            />
+            {networkMode === 'multix_vpn'
+              ? 'MultiX VPN'
+              : networkMode === 'access_key'
+                ? 'Access Key routed'
+                : networkMode === 'tor'
+                  ? 'Tor routed'
+                  : networkMode === 'custom'
+                    ? 'Proxy routed'
+                    : accounts.some((account) => accountOverrides?.[account.accountId]?.mode && accountOverrides[account.accountId].mode !== 'inherit')
+                      ? 'Per-account routes'
+                      : 'Direct'}
+          </span>
         </div>
       </div>
     </div>

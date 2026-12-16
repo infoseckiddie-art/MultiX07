@@ -1,15 +1,71 @@
+# Dependencies
 node_modules/
-dist/
+.pnp
+.pnp.js
+
+# Secrets & environment files
 .env
+.env.local
+.env.development
+.env.development.local
+.env.production
+.env.production.local
+.env.test.local
 .env.*
 !.env.example
-*.log
+!**/.env.example
+*.pem
+*.key
+*.cert
+
+# Build outputs & archives
+dist/
+client/dist/
+out/
+build/
+release/
+*.deb
+*.AppImage
+*.exe
+*.msi
+*.dmg
+*.pkg
+*.snap
+*.blockmap
+latest*.yml
+*.tar.gz
+*.zip
+
+# Caches & coverage
+.cache/
+.parcel-cache/
+.vite/
+.eslintcache
 coverage/
-.DS_Store
+.nyc_output/
 server/.cache/
 
+# Logs & local databases
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+
+# OS/editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.idea/
+
+# Local databases & release storage
 .mongo-data/
 .mongo-bin/
-
 server/storage/releases/
 storage/releases/

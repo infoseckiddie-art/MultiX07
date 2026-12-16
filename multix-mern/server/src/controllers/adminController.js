@@ -91,7 +91,7 @@ function resolveRedeemedAt(code) {
   return code.usedAt || code.redeemedAt || code.updatedAt || null;
 }
 
-function attachRedeemedCodes(items, codes) {
+function attachAccessKeyAndRedeemedCodes(items, codes) {
   const sorted = [...codes].sort(
     (a, b) => new Date(resolveRedeemedAt(b) || 0) - new Date(resolveRedeemedAt(a) || 0)
   );
@@ -108,9 +108,12 @@ function attachRedeemedCodes(items, codes) {
   }
   return items.map((item) => {
     const redeemed = byUser.get(String(item._id)) || [];
+    const accessKey = typeof item.inviteCode === 'string' && item.inviteCode ? item.inviteCode : null;
     return {
       ...item,
-      inviteCode: redeemed.length > 0 ? redeemed[0].code : null,
+      accessKey,
+      accessKeyHint: accessKey ? accessKey.slice(-4) : null,
+      accessKeyHashOnly: false,
       latestInviteCode: redeemed.length > 0 ? redeemed[0] : null,
       inviteCodes: redeemed,
     };
@@ -147,7 +150,14 @@ export async function listUsers(req, res) {
     ];
   }
   const [items, total] = await Promise.all([
-    User.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+    User.find(filter)
+      .select(
+        'username email role inviteCode planSlug subscriptionExpiresAt emailVerified emailVerifiedAt lastLoginAt failedLoginAttempts lockedUntil createdAt'
+      )
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .lean(),
     User.countDocuments(filter),
   ]);
 
@@ -161,7 +171,11 @@ export async function listUsers(req, res) {
         .lean()
     : [];
 
-  return paginated(res, attachRedeemedCodes(items, codes), { page, limit, total });
+  return paginated(res, attachAccessKeyAndRedeemedCodes(items, codes), {
+    page,
+    limit,
+    total,
+  });
 }
 
 const DAY_MS = 86400000;

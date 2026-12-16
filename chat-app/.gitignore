@@ -1,34 +1,76 @@
-# Logs
-logs
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Secrets & environment files
+.env
+.env.local
+.env.development
+.env.development.local
+.env.production
+.env.production.local
+.env.test.local
+.env.*
+!.env.example
+!**/.env.example
+*.pem
+*.key
+*.cert
+
+# Build outputs & Electron installers
+/dist/
+/dist-electron/
+/out/
+/build/
+/release/
+*.deb
+*.AppImage
+*.exe
+*.msi
+*.dmg
+*.pkg
+*.snap
+*.blockmap
+latest*.yml
+
+# Runtime binaries, archives & caches
+*.tar.gz
+*.zip
+/tor/
+resources/tor/*/tor
+resources/tor/*/tor.exe
+resources/tor/*/lyrebird
+resources/tor/*/lyrebird.exe
+resources/tor/*/conjure-client
+resources/tor/*/conjure-client.exe
+resources/sing-box/*/sing-box
+resources/sing-box/*/sing-box.exe
+wireproxy
+multix-vpn-engine
+.cache/
+.parcel-cache/
+.vite/
+.eslintcache
+coverage/
+.nyc_output/
+
+# Logs, local databases & OS/editor files
+logs/
 *.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
-
-# Dependency directories
-node_modules
-.pnp
-.pnp.js
-
-# Build outputs
-dist
-dist-electron
-release
-
-# Environment
-.env
-.env.local
-.env.*.local
-
-# OS
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
 .DS_Store
 Thumbs.db
-
-# Electron builder cache
-.cache
-
-# IDE
-.idea
+*.swp
+*.swo
+*~
+.idea/
 .vscode/*
 !.vscode/extensions.json
 *.code-workspace

@@ -153,7 +153,7 @@ export default function ActivationView({ onActivated }) {
         </div>
 
         <div className="mt-4 flex items-center justify-between px-1 text-[10px] font-medium text-ink-muted">
-          <span className="font-mono tabular-nums">MultiX v{appInfo.version || '2.0.0'}</span>
+          <span className="font-mono tabular-nums">MultiX v{appInfo.version || '—'}</span>
           <span className="inline-flex items-center gap-1.5" aria-label={torLabel}>
             <StatusDot tone={torTone} pulse={tor.checking} />
             {torLabel}

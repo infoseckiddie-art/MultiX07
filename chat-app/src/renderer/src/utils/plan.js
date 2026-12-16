@@ -39,12 +39,23 @@ export function normalizePlatform(value) {
 }
 
 export function isProUser(user) {
-  return Boolean(user && (user.planSlug === 'pro' || user.subscriptionPlan === 'Pro'));
+  if (!user) return false;
+  if (isExpiredUser(user)) return false;
+  return [user.plan, user.planSlug, user.subscriptionPlan]
+    .map((value) => String(value || '').trim().toLowerCase())
+    .some((value) =>
+      value === 'pro'
+      || value === 'pro plan'
+      || value.startsWith('pro ')
+      || value.endsWith(' pro')
+      || value.includes('pro plan')
+    );
 }
 
 export function isExpiredUser(user) {
   if (!user || !user.subscriptionExpiresAt) return false;
-  return new Date(user.subscriptionExpiresAt).getTime() <= Date.now();
+  const expiresAt = new Date(user.subscriptionExpiresAt).getTime();
+  return Number.isFinite(expiresAt) && expiresAt <= Date.now();
 }
 
 export function accountLimit(user) {

@@ -30,6 +30,31 @@ function isSecureOrLoopbackUrl(value) {
   }
 }
 
+// Google hosts Gmail requires for in-app reload, sign-in and its cross-domain
+// session checks. Exact hosts only; `www.google.com` is trusted solely for its
+// `/accounts` auth paths. Non-HTTPS schemes are never accepted.
+const GMAIL_GOOGLE_HOSTS = new Set([
+  'mail.google.com',
+  'accounts.google.com',
+  'myaccount.google.com',
+  'ogs.google.com',
+  'contacts.google.com',
+  'accounts.youtube.com',
+]);
+
+function isGmailGoogleUrl(value) {
+  try {
+    const url = new URL(String(value || ''));
+    if (url.protocol !== 'https:') return false;
+    const host = url.hostname.toLowerCase();
+    if (GMAIL_GOOGLE_HOSTS.has(host)) return true;
+    if (host === 'www.google.com') return /^\/accounts(?:\/|$)/i.test(url.pathname);
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 // Normalize and validate a base URL, throwing a descriptive error when the
 // transport is plaintext HTTP to a non-loopback host.
 function requireSecureHttpUrl(value, name) {
@@ -49,5 +74,6 @@ module.exports = {
   isLoopbackHost,
   normalizeBaseUrl,
   isSecureOrLoopbackUrl,
+  isGmailGoogleUrl,
   requireSecureHttpUrl,
 };

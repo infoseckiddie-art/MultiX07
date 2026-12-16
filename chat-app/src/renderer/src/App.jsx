@@ -51,6 +51,7 @@ export default function App() {
   const updateBanner = useSystemStore((state) => state.updateBanner);
   const dismissUpdateBanner = useSystemStore((state) => state.dismissUpdateBanner);
   const checkForUpdates = useSystemStore((state) => state.checkForUpdates);
+  const appInfo = useSystemStore((state) => state.appInfo);
 
   const [mounted, setMounted] = useState(false);
   const lastFocusCheckRef = useRef(0);
@@ -74,12 +75,23 @@ export default function App() {
 
     const network = typeof window !== 'undefined' ? window.multix?.network : null;
     let unsubscribe;
+    let unsubscribeDowngrade;
     if (network && typeof network.onStatusChanged === 'function') {
       unsubscribe = network.onStatusChanged((snapshot) => {
         useSystemStore.getState().applyNetworkStatus(snapshot);
       });
     }
-    return () => { stopPolling(); if (unsubscribe) unsubscribe(); };
+    if (network && typeof network.onProDowngrade === 'function') {
+      unsubscribeDowngrade = network.onProDowngrade((notice) => {
+        useUiStore.getState().openModal('proDowngraded', notice || null);
+        void useSystemStore.getState().loadNetworkState();
+      });
+    }
+    return () => {
+      stopPolling();
+      if (unsubscribe) unsubscribe();
+      if (unsubscribeDowngrade) unsubscribeDowngrade();
+    };
   }, []);
 
   useEffect(() => {
@@ -215,12 +227,20 @@ export default function App() {
     }
   };
 
+  const openUpgradeDashboard = () => {
+    try {
+      window.multix?.system?.openExternal('https://multix07.com/app/subscription');
+    } catch (err) {
+      console.error('[renderer] upgrade link failed:', err);
+    }
+  };
+
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-app">
       <Sidebar isPro={isPro} user={user} />
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <HeaderBar view={view} setView={setView} isPro={isPro} user={user} />
-        <div className="relative flex-1 overflow-hidden">
+        <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
           {view === 'dashboard' && (
             <DashboardView
               user={user}
@@ -234,7 +254,7 @@ export default function App() {
           {view === 'profile' && <ProfileView user={user} />}
           {view === 'settings' && <SettingsView />}
           {PLATFORM_IDS.includes(view) && (
-            <div className="flex h-full min-w-0">
+            <div className="flex h-full min-h-0 min-w-0">
               <SubPanel
                 platform={view}
                 accounts={viewAccounts}
@@ -250,6 +270,7 @@ export default function App() {
                 activeAccountId={viewActiveAccountId}
                 accounts={viewAccounts}
                 onAccountChange={setActiveAccountId}
+                isPro={isPro}
               />
               <ToolDrawer isOpen={drawerOpen} onClose={() => setDrawerOpen(false)} />
             </div>
@@ -259,11 +280,12 @@ export default function App() {
       </div>
       <Modals
         onProUpgrade={() => setView('settings')}
+        onOpenUpgrade={openUpgradeDashboard}
         onLogout={handleLogout}
         welcomeContent={
           <div className="space-y-2">
-            <p>Welcome to <strong className="text-ink">MultiX v2.0.0</strong>. Activate with your invitation code to begin.</p>
-            <p>Each account runs in its own isolated session partition. Privacy routing is manual: connect Tor, an access key, or a custom proxy only when you choose. Live translation is available on every plan.</p>
+            <p>Welcome to <strong className="text-ink">MultiX v{appInfo.version || '—'}</strong>. Activate with your invitation code to begin.</p>
+            <p>Each account runs in its own isolated session partition. Choose Direct, MultiX VPN (Pro), Tor, or a Custom Proxy — globally or per account. Live translation is available on every plan.</p>
           </div>
         }
       />

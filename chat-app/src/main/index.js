@@ -10,9 +10,11 @@ const { pathToFileURL } = require('node:url');
 const { ApiClient } = require('./services/apiClient');
 const { registerIpc } = require('./ipc');
 const { torManager } = require('./services/torManager');
+const { warpManager } = require('./services/warpManager');
 const { networkManager } = require('./services/networkManager');
 const config = require('./config');
 const sessionStore = require('./services/sessionStore');
+const { isGmailGoogleUrl } = require('./urlSecurity');
 
 let mainWindow = null;
 let apiClient = null;
@@ -70,6 +72,29 @@ function isTrustedTranslationUrl(value) {
   return Boolean(host && TRUSTED_TRANSLATION_HOSTS.has(host));
 }
 
+function currentGuestUrl(guest) {
+  try {
+    return guest && typeof guest.getURL === 'function' ? guest.getURL() : '';
+  } catch {
+    return '';
+  }
+}
+
+// Gmail reloads and signs in through several Google hosts. Treat the guest as
+// being in the Gmail flow when it is already on one of those hosts (including
+// mid-redirect), or when it is starting the initial Gmail load. This keeps
+// Google redirects inside the webview without granting the Google allowlist to
+// unrelated third-party platforms.
+function isGmailNavigation(guest, targetUrl) {
+  if (isGmailGoogleUrl(currentGuestUrl(guest))) return true;
+  try {
+    const url = new URL(String(targetUrl || ''));
+    return url.protocol === 'https:' && url.hostname.toLowerCase() === 'mail.google.com';
+  } catch {
+    return false;
+  }
+}
+
 function isAppOrigin(value) {
   try {
     const url = new URL(String(value || ''));
@@ -113,8 +138,9 @@ function attachWebviewGuards(guest) {
     try {
       const parsed = new URL(url);
       if (parsed.protocol === 'about:') return;
-      if (parsed.protocol === 'https:' && TRUSTED_WEBVIEW_HOSTS.has(parsed.hostname.toLowerCase())) {
-        return;
+      if (parsed.protocol === 'https:') {
+        if (TRUSTED_WEBVIEW_HOSTS.has(parsed.hostname.toLowerCase())) return;
+        if (isGmailNavigation(guest, url)) return;
       }
     } catch {
       event.preventDefault();
@@ -136,8 +162,9 @@ function attachWebviewGuards(guest) {
       if (parsed.protocol === 'about:' || parsed.protocol === 'chrome-error:') {
         return;
       }
-      if (parsed.protocol === 'https:' && TRUSTED_WEBVIEW_HOSTS.has(parsed.hostname.toLowerCase())) {
-        return;
+      if (parsed.protocol === 'https:') {
+        if (TRUSTED_WEBVIEW_HOSTS.has(parsed.hostname.toLowerCase())) return;
+        if (isGmailNavigation(guest, url)) return;
       }
     } catch { /* fall through to block */ }
 
@@ -185,19 +212,6 @@ function webviewAccountLabel(guest) {
   }
 }
 
-const DEVELOPER_MENU_ROLES = new Set(['toggleDevTools', 'reload', 'forceReload']);
-
-function stripDeveloperMenuItems(menu) {
-  if (!menu) return;
-  for (const item of [...menu.items]) {
-    if (DEVELOPER_MENU_ROLES.has(item.role)) {
-      menu.remove(item);
-      continue;
-    }
-    if (item.submenu) stripDeveloperMenuItems(item.submenu);
-  }
-}
-
 function packagedMenuTemplate() {
   const template = [];
   if (process.platform === 'darwin') {
@@ -212,11 +226,6 @@ function packagedMenuTemplate() {
 
 function configureApplicationMenu() {
   if (!app.isPackaged) return;
-  const current = Menu.getApplicationMenu();
-  if (current) {
-    stripDeveloperMenuItems(current);
-    return;
-  }
   Menu.setApplicationMenu(Menu.buildFromTemplate(packagedMenuTemplate()));
 }
 
@@ -416,15 +425,16 @@ app.whenReady().then(async () => {
   });
   registerIpc(ipcMain, { apiClient, sessionStore, torManager, networkManager, config, webviewPreloadUrl });
 
-  createWindow();
-
-  // STRICT MANUAL-ONLY TOR: start in `system` mode, Tor OFF, no
-  // background Tor process. NOTHING auto-starts Tor on launch.
+  // Load encrypted network settings and enforce plan guard before any
+  // renderer/webview exists. Engines are manual-only and are started only
+  // if the saved configuration explicitly needs them.
   try {
     await networkManager.init();
   } catch (err) {
     console.error('[main] network init failed:', err && err.message);
   }
+
+  createWindow();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -458,11 +468,11 @@ app.on('will-quit', () => {
 
 // Electron proxy auth (`login` event): answer proxy challenges with
 // credentials from the active custom proxy. Never logs secrets.
-app.on('login', (event, _webContents, _request, authInfo, callback) => {
+app.on('login', (event, webContents, details, authInfo, callback) => {
   try {
-    networkManager.handleProxyLogin(event, authInfo, callback);
+    networkManager.handleProxyLogin(event, webContents, details, authInfo, callback);
   } catch { /* ignore */ }
 });
 
 // Expose window for IPC modules to reach. (apiClient assigned first.)
-global.multiX = { mainWindow: () => mainWindow, apiClient, config, torManager, networkManager, sessionStore };
+global.multiX = { mainWindow: () => mainWindow, apiClient, config, torManager, warpManager, networkManager, sessionStore };

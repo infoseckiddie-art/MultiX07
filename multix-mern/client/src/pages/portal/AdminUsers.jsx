@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Copy, Pencil, Search, Trash2, UserRound } from 'lucide-react';
+import { Check, Copy, Eye, EyeOff, Pencil, Search, Trash2, UserRound } from 'lucide-react';
 import { adminApi } from '../../api/admin.js';
 import { getErrorMessage } from '../../api/client.js';
 import { useToast } from '../../context/ToastContext.jsx';
@@ -40,7 +40,55 @@ function inviteCodeLabel(item) {
   return Number.isFinite(days) && days > 0 ? `${item.code} : ${days}d` : item.code;
 }
 
-function InviteCodeCell({ user, copied, onCopy, onShowHistory }) {
+function maskAccessKey(key) {
+  const value = String(key || '');
+  if (!value) return '';
+  return `${'•'.repeat(8)}${value.slice(-4)}`;
+}
+
+function AccessKeyCell({ user, revealed, copied, onToggle, onCopy }) {
+  const key = user.accessKey || null;
+  const hint = user.accessKeyHint || (key ? key.slice(-4) : '');
+  const hashOnly = Boolean(user.accessKeyHashOnly);
+
+  if (!key && !hint) return <span className="text-sm text-muted">—</span>;
+
+  if (hashOnly || !key) {
+    return (
+      <code className="rounded-md border border-line bg-elevated px-2 py-1 font-mono text-xs tracking-wider text-ink">
+        {maskAccessKey(hint)}
+      </code>
+    );
+  }
+
+  return (
+    <div className="flex items-center gap-2">
+      <code className="rounded-md border border-line bg-elevated px-2 py-1 font-mono text-xs tracking-wider text-ink">
+        {revealed ? key : maskAccessKey(key)}
+      </code>
+      <button
+        type="button"
+        onClick={onToggle}
+        className="text-muted hover:text-ink"
+        aria-label={revealed ? 'Hide access key' : 'Reveal access key'}
+        title={revealed ? 'Hide' : 'Reveal'}
+      >
+        {revealed ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+      </button>
+      <button
+        type="button"
+        onClick={onCopy}
+        className="text-muted hover:text-ink"
+        aria-label="Copy access key"
+        title="Copy access key"
+      >
+        {copied ? <Check className="h-3.5 w-3.5 text-success" /> : <Copy className="h-3.5 w-3.5" />}
+      </button>
+    </div>
+  );
+}
+
+function ProCodeCell({ user, copied, onCopy, onShowHistory }) {
   const codes = user.inviteCodes || [];
   const latest = user.latestInviteCode || codes[0] || null;
   if (!latest) return <span className="text-sm text-muted">—</span>;
@@ -102,6 +150,8 @@ export function AdminUsers() {
   const [confirm, setConfirm] = useState(null);
   const [error, setError] = useState('');
   const [copiedCode, setCopiedCode] = useState('');
+  const [copiedKey, setCopiedKey] = useState('');
+  const [revealedKeys, setRevealedKeys] = useState({});
   const [historyUser, setHistoryUser] = useState(null);
 
   const plansQuery = useQuery({
@@ -197,6 +247,23 @@ export function AdminUsers() {
     }
   };
 
+  const toggleAccessKey = (userId) => {
+    setRevealedKeys((current) => ({ ...current, [userId]: !current[userId] }));
+  };
+
+  const copyAccessKey = async (key) => {
+    try {
+      await navigator.clipboard.writeText(key);
+      setCopiedKey(key);
+      toast.success('Access key copied');
+      window.setTimeout(() => {
+        setCopiedKey((current) => (current === key ? '' : current));
+      }, 1500);
+    } catch {
+      toast.error('Could not copy');
+    }
+  };
+
   const users = usersQuery.data?.data || [];
   const meta = usersQuery.data?.meta;
 
@@ -213,7 +280,7 @@ export function AdminUsers() {
           <div className="flex-1">
             <Input
               label="Search"
-              placeholder="Name, email or invite code"
+              placeholder="Name, email, access key or Pro code"
               value={searchInput}
               onChange={(event) => setSearchInput(event.target.value)}
             />
@@ -248,10 +315,12 @@ export function AdminUsers() {
               <thead>
                 <tr>
                   <th>User</th>
-                  <th>Invite code</th>
+                  <th>Access key</th>
+                  <th>Pro code</th>
                   <th>Plan</th>
                   <th>Expires</th>
                   <th>Status</th>
+                  <th>Created</th>
                   <th className="text-right">Actions</th>
                 </tr>
               </thead>
@@ -269,8 +338,17 @@ export function AdminUsers() {
                         </div>
                       </div>
                     </td>
-                    <td>
-                      <InviteCodeCell
+                    <td className="whitespace-nowrap">
+                      <AccessKeyCell
+                        user={user}
+                        revealed={Boolean(revealedKeys[user._id])}
+                        copied={Boolean(user.accessKey) && copiedKey === user.accessKey}
+                        onToggle={() => toggleAccessKey(user._id)}
+                        onCopy={() => copyAccessKey(user.accessKey)}
+                      />
+                    </td>
+                    <td className="whitespace-nowrap">
+                      <ProCodeCell
                         user={user}
                         copied={copiedCode === (user.latestInviteCode?.code || user.inviteCodes?.[0]?.code)}
                         onCopy={copyInviteCode}
@@ -278,7 +356,7 @@ export function AdminUsers() {
                       />
                     </td>
                     <td><Badge tone={isFreePlanSlug(user.planSlug) ? 'default' : 'accent'}>{user.planSlug}</Badge></td>
-                    <td className="text-sm text-muted">{expiryLabel(user)}</td>
+                    <td className="whitespace-nowrap text-sm text-muted">{expiryLabel(user)}</td>
                     <td>
                       {user.lockedUntil && new Date(user.lockedUntil) > new Date() ? (
                         <Badge tone="danger">Locked</Badge>
@@ -288,7 +366,16 @@ export function AdminUsers() {
                         <Badge tone="warning">Unverified</Badge>
                       )}
                     </td>
-                    <td>
+                    <td className="whitespace-nowrap text-sm text-muted">
+                      {user.createdAt ? (
+                        <span title={new Date(user.createdAt).toLocaleString()}>
+                          {formatDate(user.createdAt)}
+                        </span>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap">
                       <div className="flex justify-end gap-2">
                         <Button variant="outline" size="sm" onClick={() => openEdit(user)}>
                           <Pencil className="h-3.5 w-3.5" /> Edit
@@ -302,7 +389,7 @@ export function AdminUsers() {
                 ))}
                 {users.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-10 text-center text-sm text-muted">No users match this search.</td>
+                    <td colSpan={8} className="py-10 text-center text-sm text-muted">No users match this search.</td>
                   </tr>
                 ) : null}
               </tbody>

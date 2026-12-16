@@ -5,14 +5,14 @@
 
 import { useEffect } from 'react';
 import {
-  AlertTriangle, Crown, LogOut, ShieldCheck, Sparkles, Trash2,
+  AlertTriangle, Crown, Lock, LogOut, ShieldCheck, Sparkles, Trash2,
 } from 'lucide-react';
 import { useUiStore } from '@renderer/store/useUiStore';
 import { useAccountsStore } from '@renderer/store/useAccountsStore';
 import Modal from '@renderer/components/ui/Modal';
 import Button from '@renderer/components/ui/Button';
 
-export default function Modals({ onProUpgrade, onLogout, welcomeContent }) {
+export default function Modals({ onProUpgrade, onOpenUpgrade, onLogout, welcomeContent }) {
   const { modals, setModal, modalData } = useUiStore();
   const deleteAccount = useAccountsStore((state) => state.deleteAccount);
 
@@ -92,6 +92,77 @@ export default function Modals({ onProUpgrade, onLogout, welcomeContent }) {
       >
         <div className="rounded-lg border border-pro/25 bg-pro/10 px-3 py-2.5 text-xs leading-5 text-pro-strong">
           Live translation is available on every plan. Upgrade only if you need unlimited accounts per platform.
+        </div>
+      </Modal>
+
+      <Modal
+        open={modals.vpnProRequired}
+        onClose={close('vpnProRequired')}
+        title="MultiX VPN requires Pro"
+        description="MultiX VPN is available exclusively on the Pro plan."
+        icon={Crown}
+        iconTone="pro"
+        footer={(
+          <>
+            <Button variant="secondary" size="sm" onClick={close('vpnProRequired')}>Not now</Button>
+            <Button variant="pro" size="sm" icon={Crown} onClick={() => { setModal('vpnProRequired', false); onOpenUpgrade?.(); }}>
+              Upgrade to Pro
+            </Button>
+          </>
+        )}
+      >
+        <div className="rounded-lg border border-pro/25 bg-pro/10 px-3 py-2.5 text-xs leading-5 text-pro-strong">
+          MultiX VPN is available exclusively on the Pro plan. Basic accounts can use Direct, Tor, or Custom Proxy on every platform.
+        </div>
+      </Modal>
+
+      <Modal
+        open={modals.proDowngraded}
+        onClose={close('proDowngraded')}
+        title="Switched to Direct"
+        description="Your plan no longer includes MultiX VPN, so affected routes were reset to Direct."
+        icon={AlertTriangle}
+        iconTone="warning"
+        footer={(
+          <>
+            <Button variant="secondary" size="sm" onClick={close('proDowngraded')}>Got it</Button>
+            <Button variant="pro" size="sm" icon={Crown} onClick={() => { setModal('proDowngraded', false); onOpenUpgrade?.(); }}>
+              Renew Pro
+            </Button>
+          </>
+        )}
+      >
+        <p className="rounded-lg border border-warning/25 bg-warning/10 px-3 py-2.5 text-xs leading-5 text-warning-strong">
+          {modalData?.message || 'MultiX VPN was switched to Direct because your Pro plan ended.'}
+        </p>
+      </Modal>
+
+      <Modal
+        open={modals.proScale}
+        onClose={close('proScale')}
+        title="Interface Scale requires Pro"
+        description="Webview zoom and workspace customization are available on the Pro plan."
+        icon={Lock}
+        iconTone="pro"
+        footer={(
+          <>
+            <Button variant="secondary" size="sm" onClick={close('proScale')}>Not now</Button>
+            <Button
+              variant="pro"
+              size="sm"
+              icon={Crown}
+              onClick={() => {
+                setModal('proScale', false);
+                onOpenUpgrade?.();
+              }}
+            >
+              Upgrade on dashboard
+            </Button>
+          </>
+        )}
+      >
+        <div className="rounded-lg border border-pro/25 bg-pro/10 px-3 py-2.5 text-xs leading-5 text-pro-strong">
+          Basic accounts stay fixed at 100%. Upgrade to Pro in the MultiX web dashboard to unlock 75%–150% interface scaling and other workspace customization.
         </div>
       </Modal>
 

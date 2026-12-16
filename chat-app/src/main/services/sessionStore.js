@@ -319,6 +319,82 @@ function deleteSecurePref(key) {
   store.delete(storeKey);
 }
 
+/* ---- unified per-account / global network settings (encrypted) ---- */
+
+const NETWORK_SETTINGS_KEY = 'network.settings';
+const NETWORK_MODES = ['direct', 'multix_vpn', 'access_key', 'tor', 'custom'];
+const ACCOUNT_NETWORK_MODES = ['inherit', ...NETWORK_MODES];
+const ROUTING_SCOPES = ['proxy-platforms', 'all'];
+const LEGACY_MODE_MAP = { system: 'direct', key: 'access_key' };
+
+function normalizeStoredMode(value) {
+  const mapped = LEGACY_MODE_MAP[value] || value;
+  return NETWORK_MODES.includes(mapped) ? mapped : null;
+}
+
+function normalizeCustomProxy(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const protocol = ['http', 'https', 'socks5'].includes(raw.protocol) ? raw.protocol : 'socks5';
+  const host = String(raw.host || '').trim();
+  const port = Number(raw.port);
+  if (!host || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return {
+    protocol,
+    host,
+    port,
+    username: String(raw.username || ''),
+    password: String(raw.password || ''),
+  };
+}
+
+function normalizeAccountOverride(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const mappedMode = LEGACY_MODE_MAP[raw.mode] || raw.mode;
+  const mode = ACCOUNT_NETWORK_MODES.includes(mappedMode) ? mappedMode : 'inherit';
+  return {
+    mode,
+    partitionName: raw.partitionName ? String(raw.partitionName) : null,
+    customProxy: normalizeCustomProxy(raw.customProxy),
+  };
+}
+
+function normalizeNetworkSettings(raw) {
+  const input = raw && typeof raw === 'object' ? raw : {};
+  const globalMode = normalizeStoredMode(input.globalMode) || 'direct';
+  const routingScope = ROUTING_SCOPES.includes(input.routingScope) ? input.routingScope : 'proxy-platforms';
+  const accountOverrides = {};
+  if (input.accountOverrides && typeof input.accountOverrides === 'object') {
+    for (const [accountId, value] of Object.entries(input.accountOverrides)) {
+      const normalized = normalizeAccountOverride(value);
+      if (normalized) accountOverrides[String(accountId)] = normalized;
+    }
+  }
+  return {
+    globalMode,
+    routingScope,
+    globalCustomProxy: normalizeCustomProxy(input.globalCustomProxy),
+    accountOverrides,
+  };
+}
+
+function getNetworkSettings() {
+  try {
+    const raw = getSecurePref(NETWORK_SETTINGS_KEY, null);
+    const normalized = normalizeNetworkSettings(raw);
+    if (!raw || typeof raw !== 'object' || raw.routingScope === undefined) {
+      const legacyScope = getPref('network.routingScope', null);
+      if (ROUTING_SCOPES.includes(legacyScope)) normalized.routingScope = legacyScope;
+    }
+    return normalized;
+  } catch {
+    return normalizeNetworkSettings(null);
+  }
+}
+
+function setNetworkSettings(settings) {
+  setSecurePref(NETWORK_SETTINGS_KEY, normalizeNetworkSettings(settings));
+}
+
 module.exports = {
   isEncryptionAvailable,
   sanitizeUser,
@@ -338,4 +414,9 @@ module.exports = {
   getSecurePref,
   setSecurePref,
   deleteSecurePref,
+  getNetworkSettings,
+  setNetworkSettings,
+  NETWORK_MODES,
+  ACCOUNT_NETWORK_MODES,
+  ROUTING_SCOPES,
 };

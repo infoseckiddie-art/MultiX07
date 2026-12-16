@@ -9,7 +9,7 @@ const ActivateBody = z.object({
   inviteCode: z.string().trim().min(8).max(64),
   deviceName: z.string().trim().max(100).optional().default('MultiX Desktop'),
   platform: z.string().trim().max(40).optional().default(process.platform),
-  appVersion: z.string().trim().max(40).optional().default('2.0.0'),
+  appVersion: z.string().trim().max(40).optional(),
 });
 
 function isNetworkError(err) {
@@ -49,8 +49,13 @@ function sessionInfo(sessionStore) {
   };
 }
 
-function register(ipcMain, wrap, { apiClient, sessionStore, config: _config }) {
+function register(ipcMain, wrap, { apiClient, sessionStore, networkManager, config }) {
   const channels = [];
+
+  const syncPlanGuard = async () => {
+    if (!networkManager || typeof networkManager.syncPlanGuard !== 'function') return;
+    try { await networkManager.syncPlanGuard(); } catch { /* never block auth */ }
+  };
 
   ipcMain.handle(
     'desktop:activate',
@@ -62,7 +67,7 @@ function register(ipcMain, wrap, { apiClient, sessionStore, config: _config }) {
         deviceId,
         deviceName: parsed.deviceName,
         platform: parsed.platform,
-        appVersion: parsed.appVersion,
+        appVersion: parsed.appVersion || config.APP_VERSION,
       });
 
       sessionStore.setTokens({
@@ -72,6 +77,7 @@ function register(ipcMain, wrap, { apiClient, sessionStore, config: _config }) {
       const user = sessionStore.sanitizeUser(result.user);
       sessionStore.setUser(user);
       sessionStore.clearLicense();
+      await syncPlanGuard();
 
       return {
         success: true,
@@ -94,6 +100,7 @@ function register(ipcMain, wrap, { apiClient, sessionStore, config: _config }) {
       sessionStore.clearTokens();
       sessionStore.clearUser();
       sessionStore.clearLicense();
+      await syncPlanGuard();
       return { activated: false, user: null, ...sessionInfo(sessionStore) };
     }
 
@@ -101,12 +108,14 @@ function register(ipcMain, wrap, { apiClient, sessionStore, config: _config }) {
       const result = await apiClient.me();
       const user = sessionStore.sanitizeUser(result.user);
       sessionStore.setUser(user);
+      await syncPlanGuard();
       return { activated: true, user, offline: false, ...sessionInfo(sessionStore) };
     } catch (err) {
       if (err && err.status === 401) {
         sessionStore.clearTokens();
         sessionStore.clearUser();
         sessionStore.clearLicense();
+        await syncPlanGuard();
         return { activated: false, user: null, ...sessionInfo(sessionStore) };
       }
       if (isNetworkError(err)) {
@@ -155,6 +164,7 @@ function register(ipcMain, wrap, { apiClient, sessionStore, config: _config }) {
         sessionStore.clearUser();
         sessionStore.clearLicense();
       }
+      await syncPlanGuard();
       return { success: true, data: { loggedOut: true } };
     })
   );

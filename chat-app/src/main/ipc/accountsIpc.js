@@ -83,7 +83,7 @@ function defaultTranslatorSettings(platform) {
   };
 }
 
-function mapAccount(raw, sessionStore) {
+function mapAccount(raw, sessionStore, networkManager) {
   const accountId = String(raw._id || raw.id);
   const platform = inferPlatform(raw);
   const prefs = sessionStore.getPref(accountPrefsKey(accountId), {});
@@ -98,6 +98,9 @@ function mapAccount(raw, sessionStore) {
     translatorSettings: prefs.translatorSettings || defaultTranslatorSettings(platform),
     createdAt: raw.createdAt ? new Date(raw.createdAt).getTime() : Date.now(),
     active: false,
+    network: networkManager && typeof networkManager.getAccountNetwork === 'function'
+      ? networkManager.getAccountNetwork(accountId, raw.partitionName || null)
+      : null,
   };
 }
 
@@ -108,9 +111,9 @@ function register(ipcMain, wrap, { apiClient, sessionStore, config, networkManag
     'accounts:list',
       wrap(async () => {
         const { accounts, meta } = await apiClient.accounts();
-        const mapped = accounts.map((account) => mapAccount(account, sessionStore));
+        const mapped = accounts.map((account) => mapAccount(account, sessionStore, networkManager));
         if (networkManager) {
-          for (const account of mapped) networkManager.registerPartition(account.partitionName, account.platform);
+          for (const account of mapped) networkManager.registerPartition(account.partitionName, account.platform, account.accountId);
         }
         return { success: true, data: { accounts: mapped, meta } };
       })
@@ -150,13 +153,13 @@ function register(ipcMain, wrap, { apiClient, sessionStore, config, networkManag
         partitionName: parsed.partitionName,
         platformUrl: parsed.platformUrl,
       });
-      const account = mapAccount(created, sessionStore);
+      const account = mapAccount(created, sessionStore, networkManager);
 
       // Register + apply current network mode (networkManager replaces
       // fragmented per-partition Tor logic; persistence untouched).
       if (networkManager) {
         try {
-          networkManager.registerPartition(account.partitionName, account.platform);
+          networkManager.registerPartition(account.partitionName, account.platform, account.accountId);
           await networkManager.applyToPartition(account.partitionName);
         } catch (err) {
           console.error('[accounts:create] apply network failed:', err && err.message);
@@ -206,7 +209,12 @@ function register(ipcMain, wrap, { apiClient, sessionStore, config, networkManag
         } catch (err) {
           console.error('[accounts:delete] clearStorageData failed:', err && err.message);
         }
-        if (networkManager) networkManager.unregisterPartition(parsed.partitionName);
+        if (networkManager) {
+          try {
+            await networkManager.clearAccountNetwork(parsed.accountId || null, parsed.partitionName);
+          } catch { /* ignore */ }
+          networkManager.unregisterPartition(parsed.partitionName);
+        }
       }
 
       if (parsed.accountId) {

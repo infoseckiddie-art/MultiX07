@@ -30,15 +30,27 @@ export default defineConfig(({ mode }) => {
   // `import.meta.env`. Loading the env here also picks up `.env` /
   // `.env.<mode>` files so CI/release builds can bake in an API URL without
   // editing source. Runtime MULTIX_API_URL still wins in src/main/config.js.
-  const env = loadEnv(mode, root, ['MAIN_VITE_', 'VITE_']);
+  const env = loadEnv(mode, root, ['MAIN_VITE_', 'VITE_', 'MULTIX_']);
   const buildTimeApiUrl =
     process.env.MAIN_VITE_API_URL || env.MAIN_VITE_API_URL || process.env.MULTIX_API_URL || '';
+
+  // `MULTIX_BUILD_MODE=development` produces a packaged build that still talks
+  // to the local multix-mern backend and reports mode=development. Without it,
+  // packaged builds keep the production defaults in src/main/config.js.
+  const buildMode = String(process.env.MULTIX_BUILD_MODE || env.MULTIX_BUILD_MODE || '')
+    .trim()
+    .toLowerCase();
+  const isDevBuild = buildMode === 'development';
+  const devApiBaseUrl =
+    process.env.MULTIX_DEV_API_BASE_URL || env.MULTIX_DEV_API_BASE_URL || '';
 
   return {
     main: {
       entry: 'src/main/index.js',
       define: {
         'import.meta.env.MAIN_VITE_API_URL': JSON.stringify(buildTimeApiUrl),
+        'import.meta.env.MULTIX_BUILD_MODE': JSON.stringify(isDevBuild ? 'development' : ''),
+        'import.meta.env.MULTIX_DEV_API_BASE_URL': JSON.stringify(devApiBaseUrl),
       },
       resolve: {
         alias: {

@@ -57,7 +57,7 @@ function registerIpc(ipcMain, { apiClient, sessionStore, torManager, networkMana
   const systemIpc = require('./systemIpc');
 
   const modules = [
-    authIpc.register(ipcMain, wrap, { apiClient, sessionStore, config }),
+    authIpc.register(ipcMain, wrap, { apiClient, sessionStore, networkManager, config }),
     accountsIpc.register(ipcMain, wrap, { apiClient, sessionStore, config, networkManager }),
     proxyIpc.register(ipcMain, wrap, { torManager, networkManager, config, sessionStore, apiClient }),
     translateIpc.register(ipcMain, wrap, { apiClient, sessionStore, config }),

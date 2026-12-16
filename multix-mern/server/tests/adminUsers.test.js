@@ -117,7 +117,15 @@ describe('admin user invite codes', () => {
     expect(res.status).toBe(200);
     const item = res.body.data.find((entry) => entry._id === String(user._id));
     expect(item).toBeTruthy();
-    expect(item.inviteCode).toBe(newer.code);
+    expect(item.accessKey).toBe(user.inviteCode);
+    expect(item.accessKeyHashOnly).toBe(false);
+    expect(item.accessKeyHint).toBe(user.inviteCode.slice(-4));
+    expect(item.createdAt).toBeTruthy();
+    expect(item.latestInviteCode).toMatchObject({
+      code: newer.code,
+      plan: 'pro',
+      durationDays: 90,
+    });
     expect(item.inviteCodes.map((code) => code.code)).toEqual([newer.code, older.code]);
     expect(item.inviteCodes[0]).toMatchObject({
       code: newer.code,
@@ -127,7 +135,7 @@ describe('admin user invite codes', () => {
     expect(item.inviteCodes[0].redeemedAt).toBeTruthy();
   });
 
-  it('returns null and an empty list when the user has not redeemed a code', async () => {
+  it('returns the access key and empty redeem history when no code was redeemed', async () => {
     const token = await loginAdmin();
     const user = await createUser();
 
@@ -135,7 +143,8 @@ describe('admin user invite codes', () => {
     expect(res.status).toBe(200);
     const item = res.body.data.find((entry) => entry._id === String(user._id));
     expect(item).toBeTruthy();
-    expect(item.inviteCode).toBeNull();
+    expect(item.accessKey).toBe(user.inviteCode);
+    expect(item.latestInviteCode).toBeNull();
     expect(item.inviteCodes).toEqual([]);
   });
 
@@ -145,6 +154,15 @@ describe('admin user invite codes', () => {
     const code = await createRedeemedCode(user, { code: 'SEARCHME9999' });
 
     const res = await listUsers(token, { search: code.code.toLowerCase() });
+    expect(res.status).toBe(200);
+    expect(res.body.data.map((entry) => entry._id)).toContain(String(user._id));
+  });
+
+  it('finds a user by their access key', async () => {
+    const token = await loginAdmin();
+    const user = await createUser({ inviteCode: 'ACCESSKEY999' });
+
+    const res = await listUsers(token, { search: user.inviteCode.toLowerCase() });
     expect(res.status).toBe(200);
     expect(res.body.data.map((entry) => entry._id)).toContain(String(user._id));
   });

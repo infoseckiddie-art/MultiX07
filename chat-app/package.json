@@ -1,7 +1,8 @@
 {
   "name": "multix07",
   "productName": "MultiX",
-  "version": "2.0.0",
+  "desktopName": "multix07.desktop",
+  "version": "2.0.1",
   "description": "MultiX Account Management System (Electron desktop client)",
   "main": "dist/main/index.js",
   "scripts": {
@@ -14,8 +15,11 @@
     "start": "electron-vite dev",
     "lint": "npx eslint src main preload 2>/dev/null || echo \"eslint not configured\"",
     "postinstall": "electron-builder install-app-deps",
-    "dist:deb": "npm run build && electron-builder --linux deb",
-    "dist:deb:local": "MAIN_VITE_API_URL=http://localhost:5000/api/v1 npm run build && electron-builder --linux deb"
+    "dist:deb": "npm run build && electron-builder --linux deb --x64 -c.compression=normal",
+    "build:dev-mode": "MULTIX_BUILD_MODE=development npm run build",
+    "dist:deb:dev": "MULTIX_BUILD_MODE=development npm run build && electron-builder --linux deb --x64 -c.compression=normal",
+    "dist:deb:local": "MULTIX_BUILD_MODE=development npm run build && electron-builder --linux deb --x64 -c.compression=normal",
+    "dist:deb:prod": "npm run build && electron-builder --linux deb --x64 -c.compression=maximum -c.deb.compression=xz"
   },
   "keywords": [],
   "author": "MultiX <support@multix.app>",
@@ -45,41 +49,24 @@
     "appId": "com.multix.app",
     "productName": "MultiX",
     "directories": {
-      "output": "release",
-      "app": "."
+      "output": "release"
     },
     "files": [
       "dist/**/*",
-      "resources/**/*",
+      "resources/icons/**/*",
       "package.json"
     ],
     "extraResources": [
-      {
-        "from": "resources/tor",
-        "to": "tor",
-        "filter": [
-          "**/*"
-        ]
-      },
       {
         "from": "resources/icons",
         "to": "icons",
         "filter": [
           "**/*"
         ]
-      },
-      {
-        "from": "resources/sing-box",
-        "to": "sing-box",
-        "filter": [
-          "**/*"
-        ]
       }
     ],
     "asarUnpack": [
-      "resources/tor/**",
-      "dist/main/**",
-      "resources/sing-box/**"
+      "dist/main/**"
     ],
     "mac": {
       "target": [
@@ -115,7 +102,10 @@
         "deb"
       ],
       "icon": "resources/icons/icon.png",
-      "category": "Network"
+      "category": "Network",
+      "maintainer": "MultiX <support@multix.app>",
+      "synopsis": "MultiX Account Management System",
+      "syncDesktopName": true
     }
   },
   "homepage": "https://github.com/infoseckiddie-art/MultiX07"

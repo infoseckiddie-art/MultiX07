@@ -503,7 +503,7 @@ export default function SettingsView() {
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex items-center gap-2">
                 <span className="text-xs font-medium text-ink-muted">Current version</span>
-                <Badge variant="neutral" size="sm" className="font-mono tabular-nums">v{appInfo.version || '2.0.0'}</Badge>
+                <Badge variant="neutral" size="sm" className="font-mono tabular-nums">v{appInfo.version || '—'}</Badge>
               </div>
               <Button
                 variant="secondary"
@@ -571,7 +571,7 @@ export default function SettingsView() {
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             <div className="rounded-lg border border-line bg-panel/60 px-3 py-2.5">
               <p className="text-[10px] uppercase tracking-wide text-ink-muted">Version</p>
-              <p className="mt-1 font-mono text-xs font-semibold tabular-nums text-ink">v{appInfo.version || '2.0.0'}</p>
+              <p className="mt-1 font-mono text-xs font-semibold tabular-nums text-ink">v{appInfo.version || '—'}</p>
             </div>
             <div className="rounded-lg border border-line bg-panel/60 px-3 py-2.5">
               <p className="text-[10px] uppercase tracking-wide text-ink-muted">Platform</p>

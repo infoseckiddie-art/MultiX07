@@ -33,6 +33,7 @@ contextBridge.exposeInMainWorld('multix', {
     torStatus: () => invoke('proxy:tor-status'),
     toggleTor: (enabled) => invoke('proxy:toggle-tor', { enabled: typeof enabled === 'boolean' ? enabled : enabled?.enabled }),
     restartTor: () => invoke('proxy:restart-tor'),
+    installMultiXVpn: () => invoke('proxy:installMultiXVpn'),
   },
   network: {
     getState: () => invoke('network:get-state'),
@@ -48,10 +49,32 @@ contextBridge.exposeInMainWorld('multix', {
     keysSave: (name, uri) => invoke('network:keys:save', { name, uri }),
     keysDelete: (id) => invoke('network:keys:delete', { id }),
     keysSetActive: (id) => invoke('network:keys:set-active', { id }),
+    getAccountNetwork: (accountId, partitionName) => invoke('network:get-account-network', {
+      accountId,
+      ...(partitionName ? { partitionName } : {}),
+    }),
+    setAccountNetwork: (payload = {}) => invoke('network:set-account-network', payload),
+    clearAccountNetwork: (payload = {}) => invoke('network:clear-account-network', payload),
+    listAccountNetworks: () => invoke('network:list-account-networks'),
+    checkPartitionIp: (partitionName) => invoke('network:check-partition-ip', { partitionName }),
+    reconnect: (mode) => invoke('network:reconnect', mode ? { mode } : {}),
+    disconnect: () => invoke('network:disconnect'),
+    warpStatus: () => invoke('network:warp-status'),
+    warpRecheck: () => invoke('network:warp-recheck'),
+    warpConnect: () => invoke('network:warp-connect'),
+    warpDisconnect: () => invoke('network:warp-disconnect'),
+    warpReconnect: () => invoke('network:warp-reconnect'),
+    warpInstall: () => invoke('network:warp-install'),
+    installMultiXVpn: () => invoke('proxy:installMultiXVpn'),
     onStatusChanged: (callback) => {
       const handler = (_event, snapshot) => { try { callback(snapshot); } catch { /* ignore */ } };
       ipcRenderer.on('network:status-changed', handler);
       return () => { try { ipcRenderer.removeListener('network:status-changed', handler); } catch { /* ignore */ } };
+    },
+    onProDowngrade: (callback) => {
+      const handler = (_event, notice) => { try { callback(notice); } catch { /* ignore */ } };
+      ipcRenderer.on('network:pro-downgrade', handler);
+      return () => { try { ipcRenderer.removeListener('network:pro-downgrade', handler); } catch { /* ignore */ } };
     },
   },
   translate: {
