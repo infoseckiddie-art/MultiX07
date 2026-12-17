@@ -29,6 +29,7 @@ function socks5Tunnel({
   targetHost,
   targetPort,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  signal = null,
 } = {}) {
   return new Promise((resolve, reject) => {
     const socket = net.connect({ host: proxyHost, port: proxyPort });
@@ -39,10 +40,17 @@ function socks5Tunnel({
     const timer = setTimeout(() => finish(new Error('SOCKS5 probe timed out')), timeoutMs);
     timer.unref?.();
 
+    const onAbort = () => finish(new Error('SOCKS5 probe cancelled'));
+    if (signal) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+
     function finish(error, value) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
       socket.removeListener('data', onData);
       socket.removeListener('close', onClose);
       if (error) {
@@ -128,7 +136,7 @@ function socks5Tunnel({
   });
 }
 
-function readHttpsResponse(socket, timeoutMs) {
+function readHttpsResponse(socket, timeoutMs, signal = null) {
   return new Promise((resolve, reject) => {
     let raw = '';
     let settled = false;
@@ -136,10 +144,17 @@ function readHttpsResponse(socket, timeoutMs) {
     const timer = setTimeout(() => finish(new Error('egress probe timed out')), timeoutMs);
     timer.unref?.();
 
+    const onAbort = () => finish(new Error('egress probe cancelled'));
+    if (signal) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+
     function finish(error, value) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
       socket.removeListener('data', onData);
       socket.removeListener('error', onError);
       socket.removeListener('end', onEnd);
@@ -196,10 +211,12 @@ async function probeSocks5Https({
   targetPort = 443,
   path = '/',
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  signal = null,
 } = {}) {
   if (!proxyPort || !targetHost) {
     throw new Error('SOCKS5 probe requires a proxy port and target host');
   }
+  if (signal && signal.aborted) throw new Error('SOCKS5 probe cancelled');
 
   const deadline = Date.now() + timeoutMs;
   const remaining = () => Math.max(1000, deadline - Date.now());
@@ -210,7 +227,12 @@ async function probeSocks5Https({
     targetHost,
     targetPort,
     timeoutMs: remaining(),
+    signal,
   });
+  if (signal && signal.aborted) {
+    try { tunnel.destroy(); } catch { /* ignore */ }
+    throw new Error('SOCKS5 probe cancelled');
+  }
 
   const secureSocket = tls.connect({
     socket: tunnel,
@@ -222,8 +244,20 @@ async function probeSocks5Https({
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('TLS handshake timed out')), remaining());
       timer.unref?.();
-      secureSocket.once('secureConnect', () => { clearTimeout(timer); resolve(); });
-      secureSocket.once('error', (error) => { clearTimeout(timer); reject(error); });
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(new Error('SOCKS5 probe cancelled'));
+      };
+      if (signal) {
+        if (signal.aborted) onAbort();
+        else signal.addEventListener('abort', onAbort, { once: true });
+      }
+      const cleanup = () => {
+        clearTimeout(timer);
+        if (signal) signal.removeEventListener('abort', onAbort);
+      };
+      secureSocket.once('secureConnect', () => { cleanup(); resolve(); });
+      secureSocket.once('error', (error) => { cleanup(); reject(error); });
     });
 
     const request = [
@@ -237,7 +271,7 @@ async function probeSocks5Https({
     ].join('\r\n');
     secureSocket.write(request);
 
-    return await readHttpsResponse(secureSocket, remaining());
+    return await readHttpsResponse(secureSocket, remaining(), signal);
   } catch (error) {
     try { secureSocket.destroy(); } catch { /* ignore */ }
     throw error;

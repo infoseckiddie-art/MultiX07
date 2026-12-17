@@ -65,6 +65,7 @@ export default function NetworkSettings() {
   const cancelTor = useSystemStore((s) => s.cancelTor);
   const restartTor = useSystemStore((s) => s.restartTor);
   const setMode = useSystemStore((s) => s.setMode);
+  const cancelNetwork = useSystemStore((s) => s.cancelNetwork);
   const setRoutingScope = useSystemStore((s) => s.setRoutingScope);
   const reconnect = useSystemStore((s) => s.reconnect);
   const testConnection = useSystemStore((s) => s.testConnection);
@@ -187,13 +188,18 @@ export default function NetworkSettings() {
     }
   };
 
+  const isCancelled = (result) =>
+    Boolean(result && (result.cancelled || result.reason === 'cancelled' || result.code === 'CANCELLED'));
+
   const switchDirect = async () => {
     clearErrors();
     setCheckResult(null);
     setDirectBusy(true);
+    void cancelNetwork();
+    setWarpBusy(false);
     try {
       const result = await setMode('direct');
-      if (result && result.success === false) {
+      if (result && result.success === false && !isCancelled(result)) {
         setErrors((prev) => ({ ...prev, custom: result.error || result.message || 'Could not switch to Direct.' }));
       }
     } finally {
@@ -215,7 +221,7 @@ export default function NetworkSettings() {
         openModal('vpnProRequired');
         return;
       }
-      if (result?.success === false) {
+      if (result?.success === false && !isCancelled(result)) {
         setErrors((prev) => ({
           ...prev,
           multix_vpn: result?.error || result?.message || 'Unable to set up MultiX VPN right now. Please check your internet connection and try again.',
@@ -245,7 +251,7 @@ export default function NetworkSettings() {
         openModal('vpnProRequired');
         return;
       }
-      if (!result?.success) {
+      if (!result?.success && !isCancelled(result)) {
         setErrors((prev) => ({ ...prev, multix_vpn: result?.error || result?.message || 'Unable to set up MultiX VPN right now. Please check your connection and try again.' }));
       }
     } finally {
@@ -258,6 +264,14 @@ export default function NetworkSettings() {
     await switchDirect();
   };
 
+  const cancelWarp = async () => {
+    setErrors((prev) => ({ ...prev, multix_vpn: null }));
+    setCheckResult(null);
+    setWarpBusy(false);
+    void cancelNetwork();
+    await setMode('direct');
+  };
+
   const handleWarpReconnect = async () => {
     setErrors((prev) => ({ ...prev, multix_vpn: null }));
     setWarpBusy(true);
@@ -267,7 +281,7 @@ export default function NetworkSettings() {
         openModal('vpnProRequired');
         return;
       }
-      if (!result?.success) {
+      if (!result?.success && !isCancelled(result)) {
         setErrors((prev) => ({ ...prev, multix_vpn: result?.error || result?.message || 'MultiX VPN could not reconnect.' }));
       }
     } finally {
@@ -347,7 +361,7 @@ export default function NetworkSettings() {
         }
       }
       const result = await setMode('access_key');
-      if (!result?.success) {
+      if (!result?.success && !isCancelled(result)) {
         setErrors((prev) => ({ ...prev, access_key: result?.error || result?.message || 'Access Key VPN failed to start.' }));
       }
       await refreshProfiles();
@@ -363,7 +377,7 @@ export default function NetworkSettings() {
     setTorBusy(true);
     try {
       const result = await toggleTor(true);
-      if (!result?.success) {
+      if (!result?.success && !isCancelled(result)) {
         setErrors((prev) => ({
           ...prev,
           tor: result?.error
@@ -412,7 +426,7 @@ export default function NetworkSettings() {
         return;
       }
       const result = await setMode('custom');
-      if (!result?.success) {
+      if (!result?.success && !isCancelled(result)) {
         setErrors((prev) => ({ ...prev, custom: result?.error || result?.message || 'Custom proxy failed to start.' }));
       }
     } catch (err) {
@@ -669,13 +683,20 @@ export default function NetworkSettings() {
                     {warpConnecting ? 'Connecting…' : 'Connect MultiX VPN'}
                   </Button>
                 )}
+                {warpBusyState ? (
+                  <Button variant="secondary" size="sm" icon={X} onClick={cancelWarp}>
+                    Cancel
+                  </Button>
+                ) : null}
               </div>
             </>
           )}
 
           {errors.multix_vpn ? <div className="mt-3"><ErrorNote>{errors.multix_vpn}</ErrorNote></div> : null}
-          {warp.error && !errors.multix_vpn ? (
-            <p className="mt-3 text-[11px] leading-5 text-danger-strong">{warp.error}</p>
+          {(warp.error || (activeMode === 'multix_vpn' ? network.error : null)) && !errors.multix_vpn ? (
+            <p className="mt-3 text-[11px] leading-5 text-danger-strong">
+              {warp.error || network.error}
+            </p>
           ) : null}
         </div>
       ) : null}
@@ -802,16 +823,23 @@ export default function NetworkSettings() {
                 Disconnect
               </Button>
             ) : (
-              <Button
-                variant="primary"
-                size="sm"
-                icon={Plug}
-                onClick={connectKey}
-                loading={keyConnecting}
-                disabled={keyConnecting || !profiles.length}
-              >
-                {keyConnecting ? 'Connecting…' : 'Connect'}
-              </Button>
+              <>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  icon={Plug}
+                  onClick={connectKey}
+                  loading={keyConnecting}
+                  disabled={keyConnecting || !profiles.length}
+                >
+                  {keyConnecting ? 'Connecting…' : 'Connect'}
+                </Button>
+                {keyConnecting ? (
+                  <Button variant="secondary" size="sm" icon={X} onClick={switchDirect}>
+                    Cancel
+                  </Button>
+                ) : null}
+              </>
             )}
           </div>
 

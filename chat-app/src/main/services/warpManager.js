@@ -30,16 +30,21 @@ const {
   waitForPortFree,
 } = require('./processUtils');
 const { probeSocks5Https } = require('./socksProbe');
+const processRegistry = require('./processRegistry');
 const config = require('../config');
 
 const PROXY_HOST = config.WARP_PROXY_HOST || '127.0.0.1';
 const PROXY_PORT = config.WARP_PROXY_PORT || 40000;
-const PORT_OPEN_TIMEOUT_MS = 10000;
-const ENDPOINT_PROBE_WINDOW_MS = 15000;
+const PORT_OPEN_TIMEOUT_MS = 5000;
+const ENDPOINT_PROBE_WINDOW_MS = 4500;
+// Hard ceiling for the whole connect attempt (registration + endpoint rotation)
+// so a restrictive ISP can never hang the UI for two minutes.
+const CONNECT_TOTAL_TIMEOUT_MS = 18000;
 const STATUS_POLL_MS = 250;
 const DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000;
 const INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
-const REGISTER_TIMEOUT_MS = 25000;
+const REGISTER_TIMEOUT_MS = 8000;
+const REGISTER_RETRIES = 2;
 const MAX_REDIRECTS = 5;
 
 // Cloudflare WARP edge endpoints/ports. Restrictive ISPs frequently block UDP
@@ -74,10 +79,16 @@ const PLATFORM_ARCHIVES = {
 };
 
 const FRIENDLY = {
-  setup_failed: 'Unable to set up MultiX VPN right now. Please check your internet connection and try again.',
-  not_installed: 'MultiX VPN could not be prepared. Please try again.',
+  setup_failed: 'Unable to prepare MultiX VPN. The bundled engine could not be installed on this system and the fallback download failed. Reinstall the app or check your connection and retry.',
+  not_installed: 'MultiX VPN engine binary is missing. Reinstall the app, or connect to the internet once so it can be restored automatically.',
   connect_failed: 'MultiX VPN could not connect. Please try again.',
-  register_failed: 'MultiX VPN could not be initialized. Please try again.',
+  binary_missing: 'MultiX VPN engine binary is missing. Reinstall the app, or connect to the internet once so it can be restored automatically.',
+  download_failed: 'MultiX VPN engine could not be downloaded. Check your internet connection and retry.',
+  registration_blocked: 'MultiX VPN device registration could not be completed. The activation service is blocked or reset on this network. Try another network, or use an Access Key.',
+  handshake_failed: 'MultiX VPN handshake timed out. WireGuard UDP (port 2408) appears blocked by your ISP or network. Try another network, or use an Access Key.',
+  port_conflict: 'MultiX VPN could not start because its local port is already in use. Close other VPN instances and retry.',
+  cancelled: 'MultiX VPN connection was cancelled.',
+  register_failed: 'MultiX VPN device registration failed. The activation service was unreachable. Try another network, or use an Access Key.',
   unreachable: 'MultiX VPN did not become ready in time. Please retry.',
   disconnected: 'MultiX VPN is disconnected.',
 };
@@ -125,29 +136,174 @@ function logDiag(message) {
   } catch { /* diagnostics are best-effort */ }
 }
 
-function isExecutableFile(candidate) {
+function isExecutableFile(candidate, platform = process.platform) {
   try {
     if (!candidate || !fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) return false;
-    if (process.platform !== 'win32') fs.accessSync(candidate, fs.constants.X_OK);
+    if (platform !== 'win32') fs.accessSync(candidate, fs.constants.X_OK);
     return true;
   } catch {
     return false;
   }
 }
 
-function resolveEngineBinary() {
-  const override = process.env.MULTIX_VPN_ENGINE_BINARY || process.env.MULTIX_WARP_BINARY;
-  if (override && isExecutableFile(override)) return override;
+function engineBinaryNameFor(platform = process.platform) {
+  return platform === 'win32' ? `${ENGINE_BINARY_BASENAME}.exe` : ENGINE_BINARY_BASENAME;
+}
 
-  const installed = engineBinaryPath();
-  if (process.platform !== 'win32') {
+const HASH_CACHE = new Map();
+function fileSignature(filePath) {
+  try {
+    const stat = fs.statSync(filePath);
+    const cached = HASH_CACHE.get(filePath);
+    if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) return cached.hash;
+    const hash = crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+    HASH_CACHE.set(filePath, { size: stat.size, mtimeMs: stat.mtimeMs, hash });
+    return hash;
+  } catch {
+    return null;
+  }
+}
+
+function uniquePaths(list) {
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    if (!item) continue;
+    const key = path.resolve(item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+}
+
+/**
+ * Bundled binary candidates, in priority order:
+ *   packaged -> <resourcesPath>/multix-vpn/<platform>-<arch>/
+ *   dev      -> <appPath>/resources/multix-vpn/<platform>-<arch>/
+ * Both `multix-vpn-engine[.exe]` and the upstream `wireproxy[.exe]` name are
+ * accepted so a CI-dropped release works without renaming.
+ */
+function bundledBinaryCandidates(options = {}) {
+  const platform = options.platform || process.platform;
+  const arch = normalizeArch(options.arch || process.arch);
+  if (!platform || !arch || !PLATFORM_ARCHIVES[platform]) return [];
+  const roots = [];
+  if (options.resourcesPath) roots.push(options.resourcesPath);
+  else {
+    try {
+      if (app.isPackaged && process.resourcesPath) roots.push(process.resourcesPath);
+    } catch { /* ignore */ }
+  }
+  if (options.appPath) {
+    roots.push(path.join(options.appPath, 'resources'));
+  } else if (!options.resourcesRoot) {
+    // Explicit resourcesRoot is authoritative (used by tests and custom
+    // layouts); only fall back to the app path when no root was supplied.
+    try { roots.push(path.join(app.getAppPath(), 'resources')); } catch { /* ignore */ }
+  }
+  if (options.resourcesRoot) roots.push(options.resourcesRoot);
+
+  const names = platform === 'win32'
+    ? [`${ENGINE_BINARY_BASENAME}.exe`, 'wireproxy.exe']
+    : [ENGINE_BINARY_BASENAME, 'wireproxy'];
+  const candidates = [];
+  for (const root of roots) {
+    for (const name of names) {
+      candidates.push(path.join(root, 'multix-vpn', `${platform}-${arch}`, name));
+    }
+  }
+  return uniquePaths(candidates);
+}
+
+/**
+ * Copy a bundled binary into writable userData/bin (atomic + chmod 0o755 on
+ * POSIX). Refreshes the copy when the bundled file's size/hash changes.
+ * Returns the writable path, or null when the bundled file cannot be copied
+ * (in which case the caller may still use the read-only bundled path).
+ */
+function copyBundledToUserData(bundled, options = {}) {
+  const platform = options.platform || process.platform;
+  const userData = options.userData || userDataPath();
+  const dest = path.join(userData, 'bin', engineBinaryNameFor(platform));
+  const marker = `${dest}.source-hash`;
+  try {
+    if (path.resolve(bundled) === path.resolve(dest)) return dest;
+  } catch { /* ignore */ }
+
+  const sourceHash = fileSignature(bundled);
+  let upToDate = false;
+  if (isExecutableFile(dest, platform) && sourceHash) {
+    try {
+      upToDate = fs.readFileSync(marker, 'utf8').trim() === sourceHash;
+    } catch {
+      upToDate = false;
+    }
+  }
+  if (!upToDate) {
+    try {
+      fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o755 });
+      const tmp = `${dest}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+      fs.copyFileSync(bundled, tmp);
+      if (platform !== 'win32') {
+        try { fs.chmodSync(tmp, 0o755); } catch { /* ignore */ }
+      }
+      try { fs.rmSync(dest, { force: true }); } catch { /* ignore */ }
+      fs.renameSync(tmp, dest);
+      if (platform !== 'win32') {
+        try { fs.chmodSync(dest, 0o755); } catch { /* ignore */ }
+      }
+      if (sourceHash) {
+        try { fs.writeFileSync(marker, `${sourceHash}\n`, 'utf8'); } catch { /* best-effort */ }
+      }
+    } catch (err) {
+      logDiag(`could not copy bundled engine to userData: ${err && err.message ? err.message : String(err)}`);
+      return null;
+    }
+  }
+  return isExecutableFile(dest, platform) ? dest : null;
+}
+
+/**
+ * Cross-platform engine resolution order:
+ *   1. process.env.MULTIX_VPN_BINARY (and legacy aliases)
+ *   2. bundled resources/multix-vpn/<platform>-<arch>/ (copied to writable
+ *      userData/bin when the install path is read-only, e.g. /opt, AppImage,
+ *      macOS .app)
+ *   3. writable userData/bin/multix-vpn-engine[.exe]
+ *   4. null -> caller performs the on-demand download fallback
+ */
+function resolveEngineBinary(options = {}) {
+  const env = options.env || process.env;
+  const platform = options.platform || process.platform;
+
+  const override = env.MULTIX_VPN_BINARY
+    || env.MULTIX_VPN_ENGINE_BINARY
+    || env.MULTIX_WARP_BINARY;
+  if (override && isExecutableFile(override, platform)) return override;
+
+  for (const bundled of bundledBinaryCandidates(options)) {
+    if (!isExecutableFile(bundled, platform)) continue;
+    if (platform !== 'win32') {
+      try { fs.accessSync(bundled, fs.constants.X_OK); } catch {
+        try { fs.chmodSync(bundled, 0o755); } catch { /* read-only install */ }
+      }
+    }
+    if (!isExecutableFile(bundled, platform)) continue;
+    const copied = copyBundledToUserData(bundled, { ...options, platform });
+    return copied || bundled;
+  }
+
+  const userData = options.userData || userDataPath();
+  const installed = path.join(userData, 'bin', engineBinaryNameFor(platform));
+  if (platform !== 'win32') {
     try {
       if (fs.existsSync(installed) && fs.statSync(installed).isFile()) {
         try { fs.accessSync(installed, fs.constants.X_OK); } catch { fs.chmodSync(installed, 0o755); }
       }
     } catch { /* ignore */ }
   }
-  if (isExecutableFile(installed)) return installed;
+  if (isExecutableFile(installed, platform)) return installed;
   return null;
 }
 
@@ -236,8 +392,12 @@ function isLoopbackHost(hostname) {
     || hostname === '[::1]';
 }
 
-function postJson(url, payload, redirects = 0) {
+function postJson(url, payload, redirects = 0, signal = null) {
   return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) {
+      reject(new Error('registration cancelled'));
+      return;
+    }
     let parsed;
     try {
       parsed = new URL(url);
@@ -258,57 +418,85 @@ function postJson(url, payload, redirects = 0) {
 
     const body = JSON.stringify(payload || {});
     const client = useHttps ? https : http;
-    const request = client.request(
-      parsed,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Content-Length': Buffer.byteLength(body),
-          'User-Agent': 'okhttp/3.12.1',
-          'CF-Client-Version': 'a-6.11-2223',
+    let settled = false;
+    let request = null;
+    const done = (error, value) => {
+      if (settled) return;
+      settled = true;
+      if (signal) signal.removeEventListener('abort', onAbort);
+      if (error) reject(error);
+      else resolve(value);
+    };
+    const onAbort = () => {
+      try { request?.destroy(); } catch { /* ignore */ }
+      done(new Error('registration cancelled'));
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+
+    try {
+      request = client.request(
+        parsed,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(body),
+            'User-Agent': 'okhttp/3.12.1',
+            'CF-Client-Version': 'a-6.11-2223',
+          },
+          timeout: REGISTER_TIMEOUT_MS,
         },
-        timeout: REGISTER_TIMEOUT_MS,
-      },
-      (response) => {
-        const statusCode = response.statusCode || 0;
-        if ([301, 302, 303, 307, 308].includes(statusCode) && response.headers.location) {
-          response.resume();
-          let next;
-          try {
-            next = new URL(response.headers.location, parsed).toString();
-          } catch {
-            reject(new Error('invalid registration redirect'));
+        (response) => {
+          const statusCode = response.statusCode || 0;
+          if ([301, 302, 303, 307, 308].includes(statusCode) && response.headers.location) {
+            response.resume();
+            let next;
+            try {
+              next = new URL(response.headers.location, parsed).toString();
+            } catch {
+              done(new Error('invalid registration redirect'));
+              return;
+            }
+            settled = true;
+            if (signal) signal.removeEventListener('abort', onAbort);
+            postJson(next, payload, redirects + 1, signal).then(resolve, reject);
             return;
           }
-          postJson(next, payload, redirects + 1).then(resolve, reject);
-          return;
+          let raw = '';
+          response.setEncoding('utf8');
+          response.on('data', (chunk) => {
+            if (settled) return;
+            raw += chunk;
+            if (raw.length > 1024 * 1024) {
+              try { response.destroy(); } catch { /* ignore */ }
+              done(new Error('registration response too large'));
+            }
+          });
+          response.on('error', () => done(new Error('registration failed')));
+          response.on('end', () => {
+            if (statusCode < 200 || statusCode >= 300) {
+              done(new Error('registration failed'));
+              return;
+            }
+            try {
+              done(null, JSON.parse(raw));
+            } catch {
+              done(new Error('registration response invalid'));
+            }
+          });
         }
-        let raw = '';
-        response.setEncoding('utf8');
-        response.on('data', (chunk) => {
-          raw += chunk;
-          if (raw.length > 1024 * 1024) {
-            try { response.destroy(); } catch { /* ignore */ }
-            reject(new Error('registration response too large'));
-          }
-        });
-        response.on('error', () => reject(new Error('registration failed')));
-        response.on('end', () => {
-          if (statusCode < 200 || statusCode >= 300) {
-            reject(new Error('registration failed'));
-            return;
-          }
-          try {
-            resolve(JSON.parse(raw));
-          } catch {
-            reject(new Error('registration response invalid'));
-          }
-        });
-      }
-    );
+      );
+    } catch (error) {
+      done(error || new Error('registration failed'));
+      return;
+    }
     request.on('timeout', () => request.destroy(new Error('registration timed out')));
-    request.on('error', () => reject(new Error('registration failed')));
+    request.on('error', (error) => {
+      const message = error && /timed out/i.test(String(error.message || ''))
+        ? new Error('registration timed out')
+        : new Error('registration failed');
+      done(message);
+    });
     request.end(body);
   });
 }
@@ -356,12 +544,41 @@ function normalizeEndpoint(value) {
   return `${host}:${port}`;
 }
 
-function buildEndpointCandidates(registeredEndpoint) {
+function lastEndpointPath() {
+  return path.join(runtimeConfigDir(), 'last-endpoint.json');
+}
+
+function loadLastEndpoint() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(lastEndpointPath(), 'utf8'));
+    return cleanValue(parsed && parsed.endpoint) || null;
+  } catch {
+    return null;
+  }
+}
+
+function cacheWorkingEndpoint(endpoint) {
+  const normalized = normalizeEndpoint(endpoint);
+  if (!normalized) return;
+  try {
+    fs.mkdirSync(runtimeConfigDir(), { recursive: true });
+    const target = lastEndpointPath();
+    const tmp = `${target}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, `${JSON.stringify({ endpoint: normalized, updatedAt: Date.now() })}\n`, { mode: 0o600 });
+    try { fs.rmSync(target, { force: true }); } catch { /* ignore */ }
+    fs.renameSync(tmp, target);
+  } catch { /* cache is best-effort */ }
+}
+
+function buildEndpointCandidates(registeredEndpoint, options = {}) {
   const candidates = [];
   const push = (value) => {
     const normalized = normalizeEndpoint(value);
     if (normalized && !candidates.includes(normalized)) candidates.push(normalized);
   };
+  // Try the previously working endpoint first so a reopen reconnects fast.
+  const cached = options.lastEndpoint !== undefined ? options.lastEndpoint : loadLastEndpoint();
+  push(cached);
   push(registeredEndpoint);
   for (const fallback of ENDPOINT_FALLBACKS) push(fallback);
   return candidates;
@@ -450,7 +667,7 @@ function loadCredentials() {
   }
 }
 
-async function registerDevice() {
+async function registerDevice(signal = null) {
   const keys = generateWireGuardKeyPair();
   const payload = {
     install_id: '',
@@ -465,7 +682,27 @@ async function registerDevice() {
     device_model: '',
   };
 
-  const data = await postJson(REGISTER_URL, payload);
+  let data = null;
+  let lastError = null;
+  for (let attempt = 0; attempt <= REGISTER_RETRIES; attempt += 1) {
+    if (signal && signal.aborted) throw new Error('registration cancelled');
+    try {
+      data = await postJson(REGISTER_URL, payload, 0, signal);
+      lastError = null;
+      break;
+    } catch (err) {
+      lastError = err;
+      if (signal && signal.aborted) throw err;
+      if (attempt < REGISTER_RETRIES) await sleep(400 * (attempt + 1));
+    }
+  }
+  if (!data) {
+    const message = lastError && lastError.message ? lastError.message : 'registration failed';
+    if (/cancel/i.test(message)) throw new Error('registration cancelled');
+    if (/timed? ?out|timeout/i.test(message)) throw new Error('registration timed out');
+    throw lastError || new Error('registration failed');
+  }
+
   const peer = data && data.config && Array.isArray(data.config.peers)
     ? data.config.peers[0]
     : null;
@@ -500,21 +737,32 @@ async function registerDevice() {
   return credentials;
 }
 
-async function ensureCredentials() {
+function atomicWriteFile(target, data, mode = 0o600) {
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const tmp = `${target}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+  fs.writeFileSync(tmp, data, { mode });
+  if (process.platform !== 'win32') {
+    try { fs.chmodSync(tmp, mode); } catch { /* ignore */ }
+  }
+  try { fs.rmSync(target, { force: true }); } catch { /* ignore */ }
+  fs.renameSync(tmp, target);
+  if (process.platform !== 'win32') {
+    try { fs.chmodSync(target, mode); } catch { /* ignore */ }
+  }
+}
+
+async function ensureCredentials(signal = null) {
   const existing = loadCredentials();
   if (existing) return existing;
 
-  const dir = runtimeConfigDir();
-  fs.mkdirSync(dir, { recursive: true });
-  const credentials = await registerDevice();
-  fs.writeFileSync(credentialsPath(), `${JSON.stringify(credentials, null, 2)}\n`, { mode: 0o600 });
-  try { fs.chmodSync(credentialsPath(), 0o600); } catch { /* best-effort */ }
+  fs.mkdirSync(runtimeConfigDir(), { recursive: true });
+  const credentials = await registerDevice(signal);
+  atomicWriteFile(credentialsPath(), `${JSON.stringify(credentials, null, 2)}\n`, 0o600);
   return credentials;
 }
 
 function generateRuntimeConfig(credentials, endpointOverride = null) {
-  const dir = runtimeConfigDir();
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(runtimeConfigDir(), { recursive: true });
   const addressLine = [credentials.addressV4, credentials.addressV6].filter(Boolean).join(', ');
   const endpoint = normalizeEndpoint(endpointOverride || credentials.endpoint);
   const content = [
@@ -535,18 +783,21 @@ function generateRuntimeConfig(credentials, endpointOverride = null) {
     `BindAddress = ${PROXY_HOST}:${PROXY_PORT}`,
     '',
   ].join('\n');
-  fs.writeFileSync(configPath(), content, { mode: 0o600 });
-  try { fs.chmodSync(configPath(), 0o600); } catch { /* best-effort */ }
+  atomicWriteFile(configPath(), content, 0o600);
   return configPath();
 }
 
-async function ensureRuntimeConfig(endpointOverride = null) {
-  const credentials = await ensureCredentials();
+async function ensureRuntimeConfig(endpointOverride = null, signal = null) {
+  const credentials = await ensureCredentials(signal);
   return generateRuntimeConfig(credentials, endpointOverride);
 }
 
-function downloadFile(url, destPath, onProgress, redirects = 0) {
+function downloadFile(url, destPath, onProgress, redirects = 0, signal = null) {
   return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) {
+      reject(new Error('download cancelled'));
+      return;
+    }
     let parsed;
     try {
       parsed = new URL(url);
@@ -563,16 +814,25 @@ function downloadFile(url, destPath, onProgress, redirects = 0) {
 
     let settled = false;
     let output = null;
+    let request = null;
+    const cleanupAbort = () => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+    };
     const fail = (error) => {
       if (settled) return;
       settled = true;
+      cleanupAbort();
       try { output?.destroy(); } catch { /* ignore */ }
       try { if (fs.existsSync(destPath)) fs.unlinkSync(destPath); } catch { /* ignore */ }
       reject(error);
     };
+    const onAbort = () => {
+      try { request?.destroy(); } catch { /* ignore */ }
+      fail(new Error('download cancelled'));
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
 
     const client = useHttps ? https : http;
-    let request;
     try {
       request = client.get(
         parsed,
@@ -593,7 +853,8 @@ function downloadFile(url, destPath, onProgress, redirects = 0) {
               return;
             }
             settled = true;
-            downloadFile(next, destPath, onProgress, redirects + 1).then(resolve, reject);
+            cleanupAbort();
+            downloadFile(next, destPath, onProgress, redirects + 1, signal).then(resolve, reject);
             return;
           }
           if (statusCode !== 200) {
@@ -623,6 +884,7 @@ function downloadFile(url, destPath, onProgress, redirects = 0) {
           output.on('finish', () => {
             if (settled) return;
             settled = true;
+            cleanupAbort();
             try { onProgress(100); } catch { /* ignore */ }
             resolve(destPath);
           });
@@ -754,9 +1016,10 @@ function moveIntoPlace(sourcePath, targetPath) {
   if (process.platform !== 'win32') fs.chmodSync(targetPath, 0o755);
 }
 
-async function downloadEngineArchive(candidates, binDir, onProgress) {
+async function downloadEngineArchive(candidates, binDir, onProgress, signal = null) {
   let lastError = null;
   for (const asset of candidates) {
+    if (signal && signal.aborted) throw new Error('download cancelled');
     const isZip = asset.archive.toLowerCase().endsWith('.zip');
     const suffix = `${isZip ? '.zip' : '.tar.gz'}`;
     const tempPath = path.join(
@@ -766,11 +1029,12 @@ async function downloadEngineArchive(candidates, binDir, onProgress) {
     try {
       await downloadFile(asset.url, tempPath, (percent) => {
         try { onProgress(Math.max(0, Math.min(85, Math.round((Number(percent) || 0) * 0.85)))); } catch { /* ignore */ }
-      });
+      }, 0, signal);
       return { archivePath: tempPath, asset };
     } catch (error) {
       lastError = error;
       try { if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath); } catch { /* ignore */ }
+      if (signal && signal.aborted) throw error;
     }
   }
   throw lastError || new Error('download failed');
@@ -792,6 +1056,9 @@ class WarpManager {
     this._lastExit = null;
     this.lock = new SerialLock();
     this.emitter = null;
+    this.lastReason = null;
+    this._generation = 0;
+    this._abortController = null;
   }
 
   setEmitter(fn) {
@@ -871,19 +1138,47 @@ class WarpManager {
       proxyUrl: `socks5://${this.host}:${this.port}`,
       initiatedByApp: this.initiatedByApp,
       progress: this.progress,
-      error: this.status === 'error' ? sanitizeMessage(this.error || FRIENDLY.connect_failed) : null,
+      reason: this.lastReason || null,
+      error: (this.status === 'error' || this.status === 'not_installed')
+        ? sanitizeMessage(this.error || FRIENDLY[this.lastReason] || FRIENDLY.connect_failed)
+        : null,
     };
   }
 
-  _fail(reason, message) {
-    const friendly = sanitizeMessage(message || FRIENDLY.connect_failed);
-    this.status = reason === 'not_installed' ? 'not_installed' : 'error';
+  _fail(reason, message, { code = null } = {}) {
+    if (reason === 'cancelled') {
+      this.status = 'disconnected';
+      this.progress = 0;
+      this.lastReason = null;
+      this.error = null;
+      this.initiatedByApp = false;
+      this._emit();
+      return {
+        success: false,
+        ok: false,
+        reason: 'cancelled',
+        code: 'CANCELLED',
+        status: 'disconnected',
+        error: null,
+        message: null,
+        cancelled: true,
+      };
+    }
+    const fallback = FRIENDLY[reason] || FRIENDLY.connect_failed;
+    const friendly = sanitizeMessage(message || fallback);
+    const missing = reason === 'not_installed' || reason === 'binary_missing';
+    this.status = missing ? 'not_installed' : 'error';
     this.progress = 0;
-    this.error = reason === 'not_installed' ? null : friendly;
+    this.lastReason = reason;
+    // Keep the actionable cause even for missing binaries so the UI can show
+    // a real root cause instead of a generic retry message.
+    this.error = friendly;
     this._emit();
     return {
       success: false,
+      ok: false,
       reason,
+      code: code || (missing ? 'NOT_INSTALLED' : 'ENGINE_UNAVAILABLE'),
       status: this.status,
       error: friendly,
       message: friendly,
@@ -891,7 +1186,11 @@ class WarpManager {
   }
 
   connect() {
-    return this.lock.run(() => this._connect({ allowInstall: true }));
+    return this.lock.run(() => {
+      // If connect() itself was queued behind an older attempt that has since
+      // been cancelled, the generation guard in _connect makes it bail fast.
+      return this._connect({ allowInstall: true });
+    });
   }
 
   installAndConnect() {
@@ -902,7 +1201,7 @@ class WarpManager {
     return this.lock.run(() => this._installAndConnect());
   }
 
-  async _installBinary() {
+  async _installBinary(signal = null) {
     this._setStatus('installing', 0);
     let binary = resolveEngineBinary();
 
@@ -915,7 +1214,8 @@ class WarpManager {
 
       const { archivePath } = await downloadEngineArchive(candidates, binDir, (percent) => {
         this._setStatus('installing', percent);
-      });
+      }, signal);
+      if (signal && signal.aborted) throw new Error('download cancelled');
 
       const tempExtractDir = path.join(
         binDir,
@@ -924,6 +1224,7 @@ class WarpManager {
       try {
         this._setStatus('installing', 88);
         await extractArchive(archivePath, tempExtractDir);
+        if (signal && signal.aborted) throw new Error('download cancelled');
         this._setStatus('installing', 92);
         const extracted = findExtractedBinary(tempExtractDir);
         if (!extracted) throw new Error('engine binary missing');
@@ -939,24 +1240,57 @@ class WarpManager {
 
     this.binary = binary;
     this._setStatus('installing', 94);
-    await ensureRuntimeConfig();
+    if (signal && signal.aborted) throw new Error('download cancelled');
+    await ensureRuntimeConfig(null, signal);
     this._setStatus('installing', 100);
     return binary;
   }
 
   async _installAndConnect() {
+    const generation = this._generation;
+    const controller = new AbortController();
+    this._abortController = controller;
     this.error = null;
+    this.lastReason = null;
     this.initiatedByApp = false;
 
     try {
-      await this._installBinary();
+      await this._installBinary(controller.signal);
     } catch (err) {
-      logDiag(`install/connect failed: ${err && err.message ? err.message : String(err)}`);
+      const message = err && err.message ? err.message : String(err);
+      logDiag(`install/connect failed: ${message}`);
       this.binary = resolveEngineBinary();
-      return this._fail('install_failed', FRIENDLY.setup_failed);
+      if (/cancel/i.test(message) || this._isCancelled(generation, controller.signal)) {
+        return this._fail('cancelled', FRIENDLY.cancelled);
+      }
+      return this._fail('download_failed', FRIENDLY.setup_failed);
+    } finally {
+      if (this._abortController === controller) this._abortController = null;
     }
 
+    if (this._isCancelled(generation, null) || controller.signal.aborted) {
+      return this._fail('cancelled', FRIENDLY.cancelled);
+    }
     return this._connect({ allowInstall: false });
+  }
+
+  /**
+   * Cancel any in-flight connect/install/probe immediately. Runs outside the
+   * serialized lock so UI Disconnect / Switch to Direct is always responsive.
+   */
+  async cancel() {
+    this._generation += 1;
+    try { this._abortController?.abort(); } catch { /* ignore */ }
+    this._abortController = null;
+    this._rotating = false;
+    try { await this._stopEngine(); } catch { /* ignore */ }
+    this.status = this._refreshBinary() ? 'disconnected' : 'not_installed';
+    this.progress = 0;
+    this.error = null;
+    this.lastReason = null;
+    this.initiatedByApp = false;
+    this._emit();
+    return { success: true, status: this.status, cancelled: true };
   }
 
   async _spawnEngine(binary) {
@@ -971,6 +1305,7 @@ class WarpManager {
       try {
         child = spawn(binary, ['-c', configPath(), '-s'], {
           cwd: path.dirname(binary),
+          shell: false,
           windowsHide: true,
           stdio: ['ignore', 'pipe', 'pipe'],
           env: { ...process.env },
@@ -1012,18 +1347,21 @@ class WarpManager {
         if (settled) return;
         settled = true;
         this.child = child;
+        try { processRegistry.registerChild('multix-vpn-engine', child); } catch { /* best-effort */ }
         resolve(child);
       });
 
       child.once('exit', (code, signal) => {
         this._lastExit = { code, signal };
+        try { processRegistry.unregisterChild(child.pid); } catch { /* best-effort */ }
         if (this.child === child) {
           this.child = null;
           if (!this._stopping && !this._rotating && !spawnError && (this.status === 'connected' || this.status === 'connecting')) {
             logDiag(`engine exited unexpectedly code=${code} signal=${signal || 'none'} output=${this._lastProcessLog.slice(-2000)}`);
             this.status = 'error';
             this.progress = 0;
-            this.error = FRIENDLY.connect_failed;
+            this.error = FRIENDLY.handshake_failed;
+            this.lastReason = 'handshake_failed';
             this.initiatedByApp = false;
             this._emit();
           }
@@ -1048,12 +1386,17 @@ class WarpManager {
     this._stopping = false;
   }
 
-  async _waitForPortOpen(timeoutMs) {
+  _isCancelled(generation, signal) {
+    return generation !== this._generation || Boolean(signal && signal.aborted);
+  }
+
+  async _waitForPortOpen(timeoutMs, signal = null) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
+      if (signal && signal.aborted) return false;
       if (!this.child) return false;
-      if (await isPortOpen(this.port, this.host, 600)) return true;
-      await sleep(STATUS_POLL_MS);
+      if (await isPortOpen(this.port, this.host, 400)) return true;
+      await sleep(Math.min(STATUS_POLL_MS, 150));
     }
     return false;
   }
@@ -1064,10 +1407,13 @@ class WarpManager {
    * handshake completes. We require a real HTTPS request through the SOCKS5
    * proxy to Cloudflare's trace endpoint reporting `warp=on`.
    */
-  async _probeEgress(timeoutMs = ENDPOINT_PROBE_WINDOW_MS) {
+  async _probeEgress(timeoutMs = ENDPOINT_PROBE_WINDOW_MS, signal = null) {
     const startedAt = Date.now();
     let lastError = null;
     while (Date.now() - startedAt < timeoutMs) {
+      if (signal && signal.aborted) {
+        return { success: false, error: 'cancelled', cancelled: true };
+      }
       const remaining = timeoutMs - (Date.now() - startedAt);
       try {
         const result = await probeSocks5Https({
@@ -1076,7 +1422,8 @@ class WarpManager {
           targetHost: 'cloudflare.com',
           targetPort: 443,
           path: '/cdn-cgi/trace',
-          timeoutMs: Math.min(8000, Math.max(1500, remaining)),
+          timeoutMs: Math.min(ENDPOINT_PROBE_WINDOW_MS, Math.max(1200, remaining)),
+          signal,
         });
         if (result.status !== 200) {
           lastError = `egress probe returned HTTP ${result.status}`;
@@ -1086,17 +1433,23 @@ class WarpManager {
           lastError = 'WARP handshake did not complete';
         }
       } catch (err) {
-        lastError = err && err.message ? err.message : 'egress probe failed';
+        const message = err && err.message ? err.message : 'egress probe failed';
+        if (/cancel/i.test(message) || (signal && signal.aborted)) {
+          return { success: false, error: 'cancelled', cancelled: true };
+        }
+        lastError = message;
       }
-      await sleep(400);
+      await sleep(250);
     }
     return { success: false, error: lastError || 'egress probe timed out' };
   }
 
-  _markConnected() {
+  _markConnected(endpoint = null) {
+    if (endpoint) cacheWorkingEndpoint(endpoint);
     this.status = 'connected';
     this.progress = 100;
     this.error = null;
+    this.lastReason = null;
     this._emit();
     return {
       success: true,
@@ -1106,16 +1459,22 @@ class WarpManager {
   }
 
   async _connect({ allowInstall = true } = {}) {
+    const generation = this._generation;
+    const controller = new AbortController();
+    this._abortController = controller;
+    const { signal } = controller;
+    this.lastReason = null;
+
     const binary = this._refreshBinary();
     if (!binary) {
       if (allowInstall) return this._installAndConnect();
-      return this._fail('not_installed', FRIENDLY.not_installed);
+      return this._fail('binary_missing', FRIENDLY.binary_missing);
     }
 
     if (this.status === 'connected' && this.child) {
       const open = await isPortOpen(this.port, this.host, 600);
       if (open) {
-        const probe = await this._probeEgress(5000);
+        const probe = await this._probeEgress(Math.min(ENDPOINT_PROBE_WINDOW_MS, 4000), signal);
         if (probe.success) {
           return { success: true, status: 'connected', proxyUrl: `socks5://${this.host}:${this.port}` };
         }
@@ -1128,26 +1487,54 @@ class WarpManager {
     this.error = null;
     this._emit();
 
+    const overallDeadline = Date.now() + CONNECT_TOTAL_TIMEOUT_MS;
     let lastError = null;
+    let lastReason = 'handshake_failed';
     try {
       await this._stopEngine();
-      const credentials = await ensureCredentials();
+      if (this._isCancelled(generation, signal)) return this._fail('cancelled', FRIENDLY.cancelled);
+
+      let credentials;
+      try {
+        credentials = await ensureCredentials(signal);
+      } catch (err) {
+        const message = err && err.message ? err.message : 'registration failed';
+        if (/cancel/i.test(message) || this._isCancelled(generation, signal)) {
+          return this._fail('cancelled', FRIENDLY.cancelled);
+        }
+        logDiag(`registration failed: ${sanitizeMessage(message)}`);
+        return this._fail('registration_blocked', FRIENDLY.registration_blocked);
+      }
+      if (this._isCancelled(generation, signal)) return this._fail('cancelled', FRIENDLY.cancelled);
+
       const endpoints = buildEndpointCandidates(credentials.endpoint);
 
       this._rotating = true;
       try {
         for (const endpoint of endpoints) {
+          if (this._isCancelled(generation, signal)) {
+            await this._stopEngine();
+            this.initiatedByApp = false;
+            return this._fail('cancelled', FRIENDLY.cancelled);
+          }
+          if (Date.now() >= overallDeadline) {
+            lastReason = 'handshake_failed';
+            lastError = 'connect deadline reached';
+            break;
+          }
+
           await this._stopEngine();
-          const portFree = await waitForPortFree(this.port, this.host, { retries: 12, delayMs: 120 });
+          const portFree = await waitForPortFree(this.port, this.host, { retries: 8, delayMs: 100 });
           if (!portFree) {
             // Something is already listening (perhaps a healthy engine left by
             // a previous session). Verify it before treating this as a conflict.
-            const existing = await this._probeEgress(6000);
+            const existing = await this._probeEgress(Math.min(ENDPOINT_PROBE_WINDOW_MS, 3500), signal);
             if (existing.success) {
               this.initiatedByApp = false;
-              return this._markConnected();
+              return this._markConnected(endpoint);
             }
             lastError = `local SOCKS port ${this.port} is already in use`;
+            lastReason = 'port_conflict';
             break;
           }
 
@@ -1161,24 +1548,43 @@ class WarpManager {
           }
           this.initiatedByApp = true;
 
-          const portOpen = await this._waitForPortOpen(PORT_OPEN_TIMEOUT_MS);
+          const portOpen = await this._waitForPortOpen(
+            Math.min(PORT_OPEN_TIMEOUT_MS, Math.max(500, overallDeadline - Date.now())),
+            signal
+          );
+          if (this._isCancelled(generation, signal)) {
+            await this._stopEngine();
+            this.initiatedByApp = false;
+            return this._fail('cancelled', FRIENDLY.cancelled);
+          }
           if (!portOpen) {
             logDiag(`local SOCKS port did not open for ${endpoint}; exit=${JSON.stringify(this._lastExit)} output=${this._lastProcessLog.slice(-2000)}`);
             await this._stopEngine();
             this.initiatedByApp = false;
             lastError = 'local SOCKS port did not open';
+            if (Date.now() >= overallDeadline) break;
             continue;
           }
 
-          const probe = await this._probeEgress(ENDPOINT_PROBE_WINDOW_MS);
+          const probeWindow = Math.min(
+            ENDPOINT_PROBE_WINDOW_MS,
+            Math.max(800, overallDeadline - Date.now())
+          );
+          const probe = await this._probeEgress(probeWindow, signal);
+          if (this._isCancelled(generation, signal)) {
+            await this._stopEngine();
+            this.initiatedByApp = false;
+            return this._fail('cancelled', FRIENDLY.cancelled);
+          }
           if (probe.success) {
-            return this._markConnected();
+            return this._markConnected(endpoint);
           }
 
           lastError = probe.error || 'WARP handshake did not complete';
           logDiag(`egress probe failed for ${endpoint}: ${lastError}`);
           await this._stopEngine();
           this.initiatedByApp = false;
+          if (Date.now() >= overallDeadline) break;
         }
       } finally {
         this._rotating = false;
@@ -1187,26 +1593,31 @@ class WarpManager {
       await this._stopEngine();
       this.initiatedByApp = false;
 
-      const portConflict = /port .* in use/i.test(String(lastError || ''));
+      if (this._isCancelled(generation, signal)) {
+        return this._fail('cancelled', FRIENDLY.cancelled);
+      }
+
       if (lastError) {
         try { console.warn('[warpManager] connect failed:', sanitizeMessage(lastError)); } catch { /* ignore */ }
       }
-      if (portConflict) {
-        return this._fail(
-          'port_conflict',
-          `MultiX VPN could not start because local port ${this.port} is already in use. Close other VPN instances and retry.`
-        );
+      if (lastReason === 'port_conflict' || /port .* in use/i.test(String(lastError || ''))) {
+        return this._fail('port_conflict', FRIENDLY.port_conflict);
       }
       return this._fail(
         'handshake_failed',
-        'MultiX VPN handshake timed out — UDP may be blocked by your ISP/network. Try a different network or retry.'
+        FRIENDLY.handshake_failed
       );
     } catch (err) {
       logDiag(`connect failed: ${err && err.message ? err.message : String(err)}`);
       this._rotating = false;
       await this._stopEngine();
       this.initiatedByApp = false;
-      return this._fail('connect_failed', FRIENDLY.connect_failed);
+      if (this._isCancelled(generation, signal)) {
+        return this._fail('cancelled', FRIENDLY.cancelled);
+      }
+      return this._fail('handshake_failed', FRIENDLY.handshake_failed);
+    } finally {
+      if (this._abortController === controller) this._abortController = null;
     }
   }
 
@@ -1222,18 +1633,28 @@ class WarpManager {
     return { success: true, status: this.status };
   }
 
-  disconnect() {
+  async disconnect() {
+    // Cancel any in-flight connect/probe/download immediately (outside the
+    // lock) so Disconnect stays instant even mid-handshake.
+    const resetError =
+      this.status === 'error' || this.status === 'connecting' || this.status === 'installing';
+    this._generation += 1;
+    try { this._abortController?.abort(); } catch { /* ignore */ }
+    if (!this.initiatedByApp && !this.child && !resetError) {
+      return { success: true, skipped: true, status: this.status };
+    }
     return this.lock.run(async () => {
-      const resetError = this.status === 'error' || this.status === 'connecting' || this.status === 'installing';
-      if (!this.initiatedByApp && !this.child && !resetError) {
+      if (!this.initiatedByApp && !this.child && this.status === 'disconnected') {
         return { success: true, skipped: true, status: this.status };
       }
       return this._disconnectRaw();
     });
   }
 
-  /** Called during app quit; only disconnect if chat-app started the session. */
-  shutdown() {
+  /** Called during app quit; aborts in-flight work and stops an app-spawned engine. */
+  async shutdown() {
+    this._generation += 1;
+    try { this._abortController?.abort(); } catch { /* ignore */ }
     return this.lock.run(async () => {
       if (!this.initiatedByApp && !this.child) {
         return { success: true, skipped: true, status: this.status };

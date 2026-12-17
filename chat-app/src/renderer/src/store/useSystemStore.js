@@ -74,6 +74,7 @@ const EMPTY_MULTIX_VPN = {
   initiatedByApp: false,
   progress: 0,
   error: null,
+  reason: null,
 };
 
 const EMPTY_NETWORK = {
@@ -101,6 +102,8 @@ const EMPTY_NETWORK = {
   failClosedPartitions: [],
   isPro: false,
   notice: null,
+  enginesStarting: true,
+  enginesReady: false,
 };
 
 function mergeWarp(prevWarp, snapWarp) {
@@ -256,6 +259,8 @@ export const useSystemStore = create((set, get) => ({
             ? { accountOverrides: snapshot.accountOverrides }
             : {}),
           ...(typeof snapshot.isPro === 'boolean' ? { isPro: snapshot.isPro } : {}),
+          ...(typeof snapshot.enginesStarting === 'boolean' ? { enginesStarting: snapshot.enginesStarting } : {}),
+          ...(typeof snapshot.enginesReady === 'boolean' ? { enginesReady: snapshot.enginesReady } : {}),
           ...(snapshot.failClosed != null ? { failClosed: Boolean(snapshot.failClosed) } : {}),
           ...(Array.isArray(snapshot.failClosedPartitions)
             ? { failClosedPartitions: snapshot.failClosedPartitions }
@@ -379,6 +384,38 @@ export const useSystemStore = create((set, get) => ({
     }
   },
 
+  /**
+   * Immediately cancel any in-flight connect/install/probe and optimistically
+   * clear transient "connecting/installing/checking" UI so buttons respond
+   * instantly even before the main process round-trip completes.
+   */
+  cancelNetwork: async () => {
+    const busyWarp = ['connecting', 'installing'].includes(get().network.warp.status);
+    const busyTor = ['starting', 'installing', 'verifying'].includes(get().tor.status);
+    set((state) => ({
+      tor: busyTor
+        ? { ...state.tor, status: 'stopped', connected: false, bootstrapped: 0, error: null, ip: '—' }
+        : state.tor,
+      network: {
+        ...state.network,
+        checking: false,
+        error: null,
+        warp: busyWarp
+          ? { ...state.network.warp, status: 'disconnected', progress: 0, error: null, reason: null }
+          : state.network.warp,
+      },
+    }));
+    const api = bridge();
+    if (!api || !api.network || !api.network.cancelAll) return { success: true };
+    try {
+      const res = await api.network.cancelAll();
+      if (res && res.data) get().applyNetworkStatus(res.data);
+      return res || { success: true };
+    } catch (err) {
+      return { success: false, error: err && err.message ? err.message : 'Unable to cancel the network operation.' };
+    }
+  },
+
   restartTor: async () => {
     const api = bridge();
     if (!api || !api.proxy || !api.proxy.restartTor) return { success: false };
@@ -449,19 +486,31 @@ export const useSystemStore = create((set, get) => ({
       if (res && res.data) get().applyNetworkStatus(res.data);
       else if (res && res.success) await get().loadNetworkState();
       if (res && res.success === false) {
-        const message = res.error || res.message || setupFailure;
-        set((state) => ({
-          network: {
-            ...state.network,
-            warp: {
-              ...state.network.warp,
-              status: res.code === 'PRO_REQUIRED' ? state.network.warp.status : 'error',
-              progress: 0,
-              error: res.code === 'PRO_REQUIRED' ? null : message,
+        const cancelled = res.cancelled === true || res.reason === 'cancelled' || res.code === 'CANCELLED';
+        if (cancelled) {
+          set((state) => ({
+            network: {
+              ...state.network,
+              warp: { ...state.network.warp, status: 'disconnected', progress: 0, error: null, reason: null },
+              error: null,
             },
-            error: res.code === 'PRO_REQUIRED' ? state.network.error : message,
-          },
-        }));
+          }));
+        } else {
+          const message = res.error || res.message || setupFailure;
+          set((state) => ({
+            network: {
+              ...state.network,
+              warp: {
+                ...state.network.warp,
+                status: res.code === 'PRO_REQUIRED' ? state.network.warp.status : 'error',
+                progress: 0,
+                error: res.code === 'PRO_REQUIRED' ? null : message,
+                reason: res.reason || state.network.warp.reason,
+              },
+              error: res.code === 'PRO_REQUIRED' ? state.network.error : message,
+            },
+          }));
+        }
       }
       return res || { success: false, error: setupFailure };
     } catch {
@@ -531,8 +580,27 @@ export const useSystemStore = create((set, get) => ({
     try {
       const res = await api.network.reconnect(mode);
       if (res && res.data) get().applyNetworkStatus(res.data);
+      if (res && res.success === false) {
+        const cancelled = res.cancelled === true || res.reason === 'cancelled' || res.code === 'CANCELLED';
+        if (!cancelled) {
+          const message = res.error || res.message || 'Unable to reconnect the selected network mode.';
+          set((state) => ({
+            network: {
+              ...state.network,
+              error: message,
+              warp: (mode || state.network.mode) === 'multix_vpn'
+                ? { ...state.network.warp, error: message, reason: res.reason || state.network.warp.reason }
+                : state.network.warp,
+            },
+          }));
+        }
+      }
       return res || { success: false };
-    } catch (err) { return { success: false, error: err && err.message }; }
+    } catch (err) {
+      const message = err && err.message ? err.message : 'Unable to reconnect the selected network mode.';
+      set((state) => ({ network: { ...state.network, error: message } }));
+      return { success: false, error: message };
+    }
   },
 
   disconnectNetwork: async () => {

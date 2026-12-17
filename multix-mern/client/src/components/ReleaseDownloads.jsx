@@ -34,14 +34,38 @@ const PLATFORM_ORDER = [
 
 function detectPlatform() {
   if (typeof navigator === 'undefined') return null;
-  const platform = String(navigator.userAgentData?.platform || navigator.platform || '').toLowerCase();
-  const userAgent = String(navigator.userAgent || '').toLowerCase();
-  if (platform.includes('win') || userAgent.includes('windows')) return 'windows';
-  if (platform.includes('mac') || userAgent.includes('mac os') || userAgent.includes('macintosh')) {
-    return 'macos';
-  }
-  if (platform.includes('linux') || userAgent.includes('linux') || userAgent.includes('x11')) {
-    return 'linux';
+  const sources = [navigator.userAgentData?.platform, navigator.platform, navigator.userAgent]
+    .map((value) => String(value || '').toLowerCase())
+    .filter(Boolean);
+
+  for (const source of sources) {
+    // "darwin" contains "win", so macOS tokens must be checked first.
+    if (
+      source.includes('mac') ||
+      source.includes('darwin') ||
+      source.includes('iphone') ||
+      source.includes('ipad')
+    ) {
+      return 'macos';
+    }
+    if (
+      source.includes('windows') ||
+      source.includes('win32') ||
+      source.includes('win64') ||
+      source.includes('winnt') ||
+      source.includes('wow64')
+    ) {
+      return 'windows';
+    }
+    if (
+      source.includes('linux') ||
+      source.includes('x11') ||
+      source.includes('ubuntu') ||
+      source.includes('debian') ||
+      source.includes('fedora')
+    ) {
+      return 'linux';
+    }
   }
   return null;
 }
@@ -72,6 +96,10 @@ function resolveReleaseOs(platform, os) {
 
 function installerMeta(installerType) {
   return INSTALLERS[String(installerType || '').toLowerCase()] || { badge: '', ext: '' };
+}
+
+function isReleaseAvailable(release) {
+  return Boolean(release?.downloadAvailable);
 }
 
 async function copyText(value) {
@@ -243,7 +271,7 @@ function ReleaseDetails({ platform, release, loading, onClose }) {
 
 export function ReleaseDownloads() {
   const [selectedPlatform, setSelectedPlatform] = useState(null);
-  const [detectedPlatform] = useState(detectPlatform);
+  const [detectedPlatform] = useState(() => detectPlatform());
   const { data, isLoading } = useQuery({
     queryKey: ['public', 'latest-releases'],
     queryFn: async () => (await publicApi.latestReleases()).data.data,
@@ -251,6 +279,16 @@ export function ReleaseDownloads() {
   });
 
   const releases = data || {};
+
+  // Only recommend a platform that actually has a downloadable release.
+  // Prefer the visitor's detected OS, otherwise fall back to the primary
+  // available platform (Windows), and hide the badge when nothing is available.
+  const recommendedPlatform =
+    (detectedPlatform && isReleaseAvailable(releases[detectedPlatform])
+      ? detectedPlatform
+      : null) ||
+    PLATFORM_ORDER.find(({ key }) => isReleaseAvailable(releases[key]))?.key ||
+    null;
 
   const togglePlatform = (platform) => {
     setSelectedPlatform((current) => (current === platform ? null : platform));
@@ -273,7 +311,7 @@ export function ReleaseDownloads() {
           const release = releases[key];
           const installer = installerMeta(release?.installerType);
           const open = selectedPlatform === key;
-          const recommended = detectedPlatform === key;
+          const recommended = recommendedPlatform === key;
           return (
             <button
               key={key}

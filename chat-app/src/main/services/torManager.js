@@ -43,6 +43,7 @@ const {
   killChildSync,
 } = require('./processUtils');
 const { probeSocks5Https } = require('./socksProbe');
+const processRegistry = require('./processRegistry');
 
 // Dedicated app SOCKS port. 9050 is intentionally avoided because the Linux
 // system `tor` service (and Tor Browser) commonly own it. If 9150 is taken we
@@ -417,7 +418,9 @@ class TorManager {
 
   /** Kill synchronously; used on will-quit after async shutdown. */
   killSync() {
-    killChildSync(this.child || this.process);
+    const child = this.child || this.process;
+    killChildSync(child);
+    try { if (child && child.pid) processRegistry.unregisterChild(child.pid); } catch { /* ignore */ }
     this.child = null;
     this.process = null;
   }
@@ -505,6 +508,7 @@ class TorManager {
     try {
       child = spawn(this.binary, args, {
         detached: false,
+        shell: false,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -519,6 +523,10 @@ class TorManager {
 
     this.child = child;
     this.process = child;
+    try { processRegistry.registerChild('tor', child); } catch { /* best-effort */ }
+    child.once('exit', () => {
+      try { processRegistry.unregisterChild(child.pid); } catch { /* best-effort */ }
+    });
 
     this._closePromise = new Promise((resolve) => { this._closeResolve = resolve; });
     child.once('close', () => { this._closeResolve?.(); });

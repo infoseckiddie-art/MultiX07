@@ -26,6 +26,7 @@ const { SerialLock, getAvailablePort, isPortOpen, terminateChild, killChildSync,
 const { torManager } = require('./torManager');
 const { warpManager } = require('./warpManager');
 const { parseAccessKey, buildSingBoxConfig, redactKeyProfile } = require('./accessKey');
+const processRegistry = require('./processRegistry');
 const sessionStore = require('./sessionStore');
 const config = require('../config');
 
@@ -281,6 +282,14 @@ class NetworkManager {
     this._probeAuth = null;
     this._emitter = null;
 
+    // Background engine bootstrap state (window must never wait on engines).
+    this.enginesStarting = true;
+    this.enginesReady = false;
+    this._initPromise = null;
+    this._backgroundPromise = null;
+    this._testAbort = null;
+    this._singBoxCancelToken = 0;
+
     // Keep engine events flowing to the renderer.
     this.torManager.setEmitter(() => this._broadcast());
     this.warpManager.setEmitter(() => this._broadcast());
@@ -385,6 +394,8 @@ class NetworkManager {
       failClosedPartitions: Array.from(this._failClosedPartitions),
       isPro: this.isPro(),
       partitions: Array.from(this.registeredPartitions.keys()),
+      enginesStarting: this.enginesStarting,
+      enginesReady: this.enginesReady,
       status: 'ready',
     };
   }
@@ -791,16 +802,37 @@ class NetworkManager {
   }
 
   /* ---------------- engine lifecycle ---------------- */
+  _isCancelledResult(result) {
+    return Boolean(
+      result
+      && (result.cancelled || result.reason === 'cancelled' || result.code === 'CANCELLED')
+    );
+  }
+
+  _cancelledResult() {
+    return {
+      success: false,
+      ok: false,
+      cancelled: true,
+      code: 'CANCELLED',
+      reason: 'cancelled',
+      error: null,
+      message: null,
+    };
+  }
+
   async _ensureEngine(mode, payload = {}) {
     if (mode === 'multix_vpn') {
       if (!this.isPro()) return proRequiredResult();
       const result = await this.warpManager.connect();
       if (!result.success) {
+        if (this._isCancelledResult(result)) return this._cancelledResult();
         const message = result.error || SETUP_FAILED_MESSAGE;
+        const missing = result.reason === 'not_installed' || result.reason === 'binary_missing';
         return {
           success: false,
           ok: false,
-          code: result.reason === 'not_installed' ? 'NOT_INSTALLED' : 'ENGINE_UNAVAILABLE',
+          code: result.code || (missing ? 'NOT_INSTALLED' : 'ENGINE_UNAVAILABLE'),
           reason: result.reason,
           error: message,
           message,
@@ -811,6 +843,7 @@ class NetworkManager {
     if (mode === 'access_key') {
       const result = await this._startSingBoxForActiveKey(payload || {});
       if (!result.success) {
+        if (this._isCancelledResult(result)) return this._cancelledResult();
         const message = result.error || 'Failed to start Access Key VPN.';
         return {
           success: false,
@@ -826,6 +859,7 @@ class NetworkManager {
     if (mode === 'tor') {
       const result = await this.torManager.start();
       if (!result.success) {
+        if (this._isCancelledResult(result)) return this._cancelledResult();
         const message = result.error
           || (result.reason === 'binary_missing'
             ? 'Tor binary is not available. Add it under resources/tor/<platform>-<arch>/ or install Tor.'
@@ -884,6 +918,7 @@ class NetworkManager {
   async _syncEngines() {
     const needed = this._collectNeededModes();
     if (!needed.has('access_key')) {
+      this._cancelSingBoxStart();
       try {
         if (this.singBoxChild || this.singBoxStatus !== 'stopped') {
           await this._stopSingBox();
@@ -909,6 +944,11 @@ class NetworkManager {
   /* ---------------- global mode ---------------- */
   setGlobalMode(mode, payload = {}) {
     const normalizedMode = mode === 'system' ? 'direct' : mode === 'key' ? 'access_key' : mode;
+    if (normalizedMode !== this.globalMode) {
+      // Preempt whatever is still connecting so the switch isn't stuck behind
+      // an in-flight handshake/download holding the serialized lock.
+      void this.cancelActiveOperations({ inFlightOnly: true });
+    }
     return this.lock.run(async () => {
       if (!MODES.includes(normalizedMode)) {
         const message = 'Unknown network mode.';
@@ -941,13 +981,17 @@ class NetworkManager {
       this._persistSettings();
 
       const engineResult = await this._ensureNeededEngines(mode, payload);
-      this.error = engineResult.success ? null : (engineResult.error || 'Engine unavailable.');
+      const wasCancelled = this._isCancelledResult(engineResult);
+      this.error = engineResult.success || wasCancelled ? null : (engineResult.error || 'Engine unavailable.');
 
       await this._syncEngines();
       await this.applyToAllPartitions();
       this._broadcast({ mode: this.globalMode, error: this.error });
 
       if (!engineResult.success) {
+        if (wasCancelled) {
+          return { ...this._cancelledResult(), mode: this.globalMode };
+        }
         return {
           ok: false,
           success: false,
@@ -1025,6 +1069,9 @@ class NetworkManager {
   }
 
   setAccountNetwork(input = {}) {
+    // Changing an account's route may need a different engine; abort any
+    // in-flight connect so this update is not blocked behind it.
+    void this.cancelActiveOperations({ inFlightOnly: true });
     return this.lock.run(async () => {
       const accountId = String(input.accountId || '').trim();
       const mode = input.mode === 'system' ? 'direct' : input.mode === 'key' ? 'access_key' : input.mode;
@@ -1068,13 +1115,15 @@ class NetworkManager {
       this._persistSettings();
 
       const engineResult = await this._ensureNeededEngines(mode);
-      this.error = engineResult.success ? null : (engineResult.error || 'Engine unavailable.');
+      const wasCancelled = this._isCancelledResult(engineResult);
+      this.error = engineResult.success || wasCancelled ? null : (engineResult.error || 'Engine unavailable.');
       await this._syncEngines();
       if (partitionName) await this.applyToPartition(partitionName);
       else await this.applyToAllPartitions();
       this._broadcast({ mode: this.globalMode, error: this.error });
 
       if (!engineResult.success) {
+        if (wasCancelled) return { ...this._cancelledResult(), data: this.getAccountNetwork(accountId, partitionName) };
         return {
           ok: false,
           success: false,
@@ -1284,7 +1333,11 @@ class NetworkManager {
   }
 
   async _startSingBox(profile, keyId = null) {
+    const cancelToken = this._singBoxCancelToken;
     await this._stopSingBox();
+    if (cancelToken !== this._singBoxCancelToken) {
+      return { success: false, reason: 'cancelled' };
+    }
 
     this.singBoxStatus = 'starting';
     this.singBoxError = null;
@@ -1292,6 +1345,10 @@ class NetworkManager {
     this._broadcast({ key: { ...this.getState().key, singBoxStatus: 'starting', singBoxError: null } });
 
     const binary = await resolveSingBoxBinary();
+    if (cancelToken !== this._singBoxCancelToken) {
+      this.singBoxStatus = 'stopped';
+      return { success: false, reason: 'cancelled' };
+    }
     if (!binary.path) {
       this.singBoxStatus = 'binary_missing';
       this.singBoxError = 'sing-box binary is not available. Connect to the internet and retry, or place the binary under resources/sing-box/<platform>-<arch>/ or in userData/bin/.';
@@ -1300,6 +1357,10 @@ class NetworkManager {
     }
 
     const port = await getAvailablePort(0, '127.0.0.1');
+    if (cancelToken !== this._singBoxCancelToken) {
+      this.singBoxStatus = 'stopped';
+      return { success: false, reason: 'cancelled' };
+    }
 
     const configDir = this._singBoxConfigDir();
     fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
@@ -1324,6 +1385,7 @@ class NetworkManager {
       const { spawn } = require('node:child_process');
       child = spawn(binary.path, ['run', '-c', configPath], {
         detached: false,
+        shell: false,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -1339,8 +1401,10 @@ class NetworkManager {
     this.singBoxPort = port;
     this.singBoxKeyId = keyId;
     this.singBoxConfigPath = configPath;
+    try { processRegistry.registerChild('sing-box', child); } catch { /* best-effort */ }
 
     const handleExit = (error = null) => {
+      try { processRegistry.unregisterChild(child.pid); } catch { /* ignore */ }
       if (this.singBoxChild !== child) return;
       const wasActive = this.singBoxStatus === 'running' || this.singBoxStatus === 'starting';
       this.singBoxChild = null;
@@ -1362,7 +1426,16 @@ class NetworkManager {
     child.stdout?.on('data', () => {});
     child.stderr?.on('data', () => {});
 
-    const ready = await this._waitForSocks(port, 8000);
+    if (cancelToken !== this._singBoxCancelToken) {
+      await this._stopSingBox();
+      return { success: false, reason: 'cancelled' };
+    }
+
+    const ready = await this._waitForSocks(port, 8000, cancelToken);
+    if (cancelToken !== this._singBoxCancelToken) {
+      await this._stopSingBox();
+      return { success: false, reason: 'cancelled' };
+    }
     if (!ready) {
       await this._stopSingBox();
       this.singBoxStatus = 'failed';
@@ -1376,13 +1449,18 @@ class NetworkManager {
     return { success: true, port };
   }
 
-  async _waitForSocks(port, timeoutMs) {
+  async _waitForSocks(port, timeoutMs, cancelToken = null) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
+      if (cancelToken !== null && cancelToken !== this._singBoxCancelToken) return false;
       if (await isPortOpen(port, '127.0.0.1', 300)) return true;
       await new Promise((resolve) => setTimeout(resolve, 150));
     }
     return false;
+  }
+
+  _cancelSingBoxStart() {
+    this._singBoxCancelToken += 1;
   }
 
   async _stopSingBox() {
@@ -1396,19 +1474,67 @@ class NetworkManager {
     this.singBoxError = null;
   }
 
+  /**
+   * Abort every in-flight connect/probe/download immediately, bypassing the
+   * serialized lock. With `inFlightOnly` the current connected engines (if any)
+   * are left for the caller's in-lock reconciliation to stop gracefully.
+   */
+  async cancelActiveOperations({ inFlightOnly = false } = {}) {
+    // Trigger every synchronous abort/cancel BEFORE awaiting anything so a
+    // user clicking Cancel/Disconnect/another mode gets instant preemption.
+    const warpStatus = this.warpManager.getStatus().status;
+    const warpBusy = warpStatus === 'connecting' || warpStatus === 'installing';
+    const torStatus = this.torManager.getStatus().status;
+    const torBusy = torStatus === 'starting' || torStatus === 'installing' || torStatus === 'verifying';
+    const singBoxBusy = this.singBoxStatus === 'starting';
+
+    const pending = [];
+    if (!inFlightOnly || warpBusy) {
+      try { pending.push(this.warpManager.cancel().catch(() => {})); } catch { /* ignore */ }
+    }
+    if (!inFlightOnly || torBusy) {
+      try { pending.push(this.torManager.cancel().catch(() => {})); } catch { /* ignore */ }
+    }
+    if (!inFlightOnly || singBoxBusy) {
+      this._cancelSingBoxStart();
+      try { pending.push(this._stopSingBox().catch(() => {})); } catch { /* ignore */ }
+    }
+    try { this._testAbort?.abort(); } catch { /* ignore */ }
+    this._testAbort = null;
+    if (this.checking) {
+      this.checking = false;
+      this.exitIp = null;
+      this.latencyMs = null;
+    }
+
+    await Promise.all(pending);
+
+    if (!inFlightOnly) {
+      this.error = null;
+      await this.applyToAllPartitions().catch(() => {});
+      this._broadcast({ checking: false, error: null });
+    }
+    return { success: true, ok: true, cancelled: true };
+  }
+
   /* ---------------- engine controls ---------------- */
   _connectWarpLocked() {
     return this.lock.run(async () => {
       if (!this.isPro()) return proRequiredResult();
       const result = await this.warpManager.connect();
       if (!result.success) {
+        if (this._isCancelledResult(result)) {
+          this.error = null;
+          this._broadcast({ error: null });
+          return this._cancelledResult();
+        }
         this.error = result.error || SETUP_FAILED_MESSAGE;
         await this.applyToAllPartitions();
         this._broadcast({ error: this.error });
         return {
           ok: false,
           success: false,
-          code: result.reason === 'not_installed' ? 'NOT_INSTALLED' : 'ENGINE_UNAVAILABLE',
+          code: result.code || (result.reason === 'not_installed' ? 'NOT_INSTALLED' : 'ENGINE_UNAVAILABLE'),
           reason: result.reason,
           error: this.error,
           message: this.error,
@@ -1423,10 +1549,18 @@ class NetworkManager {
 
   installEngine(mode = 'multix_vpn') {
     if (mode !== 'multix_vpn') return this.connectEngine(mode);
+    void this.cancelActiveOperations({ inFlightOnly: true });
     return this.lock.run(async () => {
       if (!this.isPro()) return proRequiredResult();
       const result = await this.warpManager.installAndConnect();
       if (!result.success) {
+        if (this._isCancelledResult(result)) {
+          this.error = null;
+          await this._syncEngines().catch(() => {});
+          await this.applyToAllPartitions();
+          this._broadcast({ error: null });
+          return this._cancelledResult();
+        }
         this.error = result.error || SETUP_FAILED_MESSAGE;
         await this._syncEngines().catch(() => {});
         await this.applyToAllPartitions();
@@ -1434,7 +1568,7 @@ class NetworkManager {
         return {
           ok: false,
           success: false,
-          code: result.reason === 'not_installed' ? 'NOT_INSTALLED' : 'ENGINE_UNAVAILABLE',
+          code: result.code || (result.reason === 'not_installed' ? 'NOT_INSTALLED' : 'ENGINE_UNAVAILABLE'),
           reason: result.reason,
           error: this.error,
           message: this.error,
@@ -1461,10 +1595,13 @@ class NetworkManager {
   }
 
   connectEngine(mode) {
+    void this.cancelActiveOperations({ inFlightOnly: true });
     if (mode === 'multix_vpn') return this._connectWarpLocked();
     if (mode === 'access_key' || mode === 'tor') {
       return this.lock.run(async () => {
         const result = await this._ensureEngine(mode);
+        if (!this._isCancelledResult(result)) this.error = result.success ? null : (result.error || 'Engine unavailable.');
+        else this.error = null;
         await this.applyToAllPartitions();
         this._broadcast();
         return result;
@@ -1478,7 +1615,9 @@ class NetworkManager {
   }
 
   disconnectEngine(mode) {
+    // Preempt any in-flight start outside the lock so Disconnect is instant.
     if (mode === 'multix_vpn') {
+      void this.warpManager.cancel();
       return this.lock.run(async () => {
         await this.warpManager.disconnect();
         await this.applyToAllPartitions();
@@ -1487,6 +1626,8 @@ class NetworkManager {
       });
     }
     if (mode === 'access_key') {
+      this._cancelSingBoxStart();
+      void this._stopSingBox().catch(() => {});
       return this.lock.run(async () => {
         await this._stopSingBox();
         await this.applyToAllPartitions();
@@ -1495,6 +1636,7 @@ class NetworkManager {
       });
     }
     if (mode === 'tor') {
+      void this.torManager.cancel();
       return this.lock.run(async () => {
         await this.torManager.stop();
         await this.applyToAllPartitions();
@@ -1502,6 +1644,7 @@ class NetworkManager {
         return { success: true, status: 'stopped' };
       });
     }
+    void this.cancelActiveOperations();
     return this.lock.run(async () => {
       await this._stopSingBox().catch(() => {});
       await this.torManager.stop().catch(() => {});
@@ -1516,6 +1659,7 @@ class NetworkManager {
 
   reconnect(mode) {
     const target = mode || this.globalMode;
+    void this.cancelActiveOperations({ inFlightOnly: true });
     if (target === 'tor') return this.connectEngine('tor');
     if (target === 'access_key') {
       return this.lock.run(async () => {
@@ -1620,32 +1764,49 @@ class NetworkManager {
   }
 
   /* ---------------- egress IP checks ---------------- */
-  async _fetchEgressIp(targetSession, timeoutMs = 12000) {
+  async _fetchEgressIp(targetSession, timeoutMs = 12000, externalSignal = null) {
     const startedAt = Date.now();
     let ip = null;
     let country = null;
     let city = null;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) controller.abort();
+      else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+    const isCancelled = () => Boolean(externalSignal && externalSignal.aborted);
     try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), timeoutMs);
-      try {
-        const response = await fetchIpInfo(targetSession, controller.signal);
-        if (response) {
-          ip = response.ip || null;
-          country = response.country || null;
-          city = response.city || null;
-        }
-      } finally {
-        clearTimeout(timeout);
+      const response = await fetchIpInfo(targetSession, controller.signal);
+      if (response) {
+        ip = response.ip || null;
+        country = response.country || null;
+        city = response.city || null;
       }
-      if (!ip) {
+      if (!ip && !controller.signal.aborted && !isCancelled()) {
         const controller2 = new AbortController();
         const timeout2 = setTimeout(() => controller2.abort(), 10000);
+        const onAbort2 = () => controller2.abort();
+        controller.signal.addEventListener('abort', onAbort2, { once: true });
         try {
           ip = await fetchIpify(targetSession, controller2.signal);
         } finally {
           clearTimeout(timeout2);
+          controller.signal.removeEventListener('abort', onAbort2);
         }
+      }
+      if (isCancelled()) {
+        return {
+          success: false,
+          cancelled: true,
+          ip: null,
+          exitIp: null,
+          country: null,
+          city: null,
+          latencyMs: Date.now() - startedAt,
+          error: 'Test connection cancelled',
+        };
       }
       return {
         success: Boolean(ip),
@@ -1654,22 +1815,32 @@ class NetworkManager {
         country,
         city,
         latencyMs: Date.now() - startedAt,
-        error: ip ? null : 'Could not reach the exit-IP service through the active route.',
+        error: ip ? null : (controller.signal.aborted
+          ? 'Test connection timed out.'
+          : 'Could not reach the exit-IP service through the active route.'),
       };
     } catch (err) {
       return {
         success: false,
+        cancelled: isCancelled(),
         ip: null,
         exitIp: null,
         country: null,
         city: null,
         latencyMs: Date.now() - startedAt,
-        error: err && err.message ? String(err.message) : 'Test connection failed',
+        error: isCancelled()
+          ? 'Test connection cancelled'
+          : (err && err.message ? String(err.message) : 'Test connection failed'),
       };
+    } finally {
+      clearTimeout(timeout);
+      if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
     }
   }
 
   async testConnection() {
+    const controller = new AbortController();
+    this._testAbort = controller;
     this.checking = true;
     this._broadcast({ checking: true });
     const tempName = 'temp:net-check';
@@ -1698,12 +1869,24 @@ class NetworkManager {
         }
       } catch { /* ignore */ }
 
-      const result = await this._fetchEgressIp(temp, 12000);
-      this.exitIp = result.success ? result.ip : null;
-      this.country = result.country;
-      this.latencyMs = result.latencyMs;
+      const result = await this._fetchEgressIp(temp, 12000, controller.signal);
+      if (result.cancelled) {
+        this.exitIp = null;
+        this.country = null;
+        this.latencyMs = null;
+      } else {
+        this.exitIp = result.success ? result.ip : null;
+        this.country = result.country;
+        this.latencyMs = result.latencyMs;
+      }
       this.checking = false;
-      this._broadcast({ checking: false, exitIp: this.exitIp, country: this.country, latencyMs: this.latencyMs });
+      this._broadcast({
+        checking: false,
+        exitIp: this.exitIp,
+        country: this.country,
+        latencyMs: this.latencyMs,
+        ...(result.cancelled ? { error: null } : {}),
+      });
       return result;
     } catch (err) {
       this.checking = false;
@@ -1718,6 +1901,7 @@ class NetworkManager {
       this._broadcast({ checking: false, ...result });
       return result;
     } finally {
+      if (this._testAbort === controller) this._testAbort = null;
       this._probeAuth = null;
       this._probeSession = null;
       if (temp) {
@@ -1742,30 +1926,87 @@ class NetworkManager {
   }
 
   /* ---------------- init / shutdown ---------------- */
-  async init() {
-    this._loadSettings();
-    this._resetStats();
+  /**
+   * Fast, synchronous-ish initialization: settings, plan guard and current
+   * routing are applied immediately; engines are started in the background by
+   * startBackgroundEngines() so a cold start never blocks the window.
+   */
+  init() {
+    if (this._initPromise) return this._initPromise;
+    this._initPromise = (async () => {
+      this._loadSettings();
+      this._resetStats();
 
-    let notice = null;
-    if (!this.isPro()) {
-      const downgrade = this._enforcePlanDowngrade();
-      if (downgrade.changed) notice = downgrade.notice;
-    }
+      let notice = null;
+      if (!this.isPro()) {
+        const downgrade = this._enforcePlanDowngrade();
+        if (downgrade.changed) notice = downgrade.notice;
+      }
 
-    this.mode = this.globalMode;
+      this.mode = this.globalMode;
 
-    const engineResult = await this._ensureNeededEngines(this.globalMode);
-    if (!engineResult.success) {
-      this.error = engineResult.error || 'Engine unavailable.';
-    }
-    await this._syncEngines();
-    await this.applyToAllPartitions();
-    this._broadcast(notice ? { status: 'ready', notice } : { status: 'ready' });
-    if (notice) this._sendToWindows('network:pro-downgrade', notice);
+      // Apply the persisted routing right away (fail-closed when a proxied
+      // mode's engine is not up yet; never silently direct).
+      await this.applyToAllPartitions();
+      this._broadcast(notice ? { status: 'ready', notice } : { status: 'ready' });
+      if (notice) this._sendToWindows('network:pro-downgrade', notice);
+      return { success: true, notice };
+    })();
+    return this._initPromise;
+  }
+
+  /**
+   * Background engine reconciliation after the window is visible. Cleans up
+   * orphan engine processes from a previous crash, starts whichever engines
+   * the persisted modes need, then reports enginesReady.
+   */
+  startBackgroundEngines() {
+    if (this._backgroundPromise) return this._backgroundPromise;
+    this._backgroundPromise = (async () => {
+      try { await this._initPromise; } catch { /* init failure must not block */ }
+      try { await processRegistry.cleanupOrphans(); } catch { /* best-effort */ }
+
+      const outcome = await this.lock.run(async () => {
+        this.enginesStarting = true;
+        this.enginesReady = false;
+        this._broadcast({ enginesStarting: true, enginesReady: false });
+
+        let engineResult = { success: true };
+        try {
+          engineResult = await this._ensureNeededEngines(this.globalMode);
+        } catch (err) {
+          engineResult = {
+            success: false,
+            reason: 'engine_failed',
+            error: err && err.message ? String(err.message) : 'Engine failed to start.',
+          };
+        }
+
+        if (!this._isCancelledResult(engineResult)) {
+          this.error = engineResult.success ? null : (engineResult.error || 'Engine unavailable.');
+        }
+
+        try { await this._syncEngines(); } catch { /* ignore */ }
+        await this.applyToAllPartitions().catch(() => {});
+
+        this.enginesStarting = false;
+        this.enginesReady = true;
+        this._broadcast();
+        return { success: Boolean(engineResult.success), error: this.error || null };
+      });
+      return outcome;
+    })();
+    return this._backgroundPromise;
   }
 
   async shutdown() {
-    try { await this.torManager.cancel(); } catch { /* ignore */ }
+    this._cancelSingBoxStart();
+    try { this._testAbort?.abort(); } catch { /* ignore */ }
+    const pending = [];
+    try { pending.push(this.torManager.cancel().catch(() => {})); } catch { /* ignore */ }
+    try { pending.push(this.warpManager.cancel().catch(() => {})); } catch { /* ignore */ }
+    try { pending.push(this._stopSingBox().catch(() => {})); } catch { /* ignore */ }
+    await Promise.all(pending);
     const result = await this.lock.run(async () => {
       try { await this._stopSingBox(); } catch { /* ignore */ }
       try { await this.torManager.stop(); } catch { /* ignore */ }
@@ -1776,12 +2017,15 @@ class NetworkManager {
   }
 
   killSync() {
+    this._cancelSingBoxStart();
     try { killChildSync(this.singBoxChild); } catch { /* ignore */ }
+    try { if (this.singBoxChild?.pid) processRegistry.unregisterChild(this.singBoxChild.pid); } catch { /* ignore */ }
     this.singBoxChild = null;
     this.singBoxPort = null;
     this.singBoxKeyId = null;
     try { this._removeSingBoxConfigSync(); } catch { /* ignore */ }
     try { this.torManager.killSync(); } catch { /* ignore */ }
+    try { processRegistry.killAllSync(); } catch { /* ignore */ }
   }
 }
 

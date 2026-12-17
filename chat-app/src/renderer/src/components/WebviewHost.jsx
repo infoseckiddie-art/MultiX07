@@ -214,6 +214,7 @@ export default function WebviewHost({ activeAccountId, accounts, onAccountChange
   const reconnect = useSystemStore((state) => state.reconnect);
   const installMultiXVpn = useSystemStore((state) => state.installMultiXVpn);
   const setAccountMode = useSystemStore((state) => state.setAccountMode);
+  const cancelNetwork = useSystemStore((state) => state.cancelNetwork);
 
   accountsRef.current = accounts;
   isProRef.current = isPro;
@@ -913,6 +914,9 @@ export default function WebviewHost({ activeAccountId, accounts, onAccountChange
     if (!activeAccountId || !activeAccount) return;
     const target = viewElements.current.get(activeAccountId);
     clearActiveFailureState();
+    // Cancel any in-flight connect/probe so switching this account to Direct
+    // never waits on a slow VPN handshake.
+    void cancelNetwork();
     updateLoading(activeAccountId, true);
     setStatus(activeAccountId, 'loading');
     try {

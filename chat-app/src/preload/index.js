@@ -39,6 +39,7 @@ contextBridge.exposeInMainWorld('multix', {
     getState: () => invoke('network:get-state'),
     setMode: (mode, payload = {}) => invoke('network:set-mode', { ...payload, mode }),
     cancelTor: () => invoke('network:cancel-tor'),
+    cancelAll: () => invoke('network:cancel-all'),
     setRoutingScope: (scope) => invoke('network:set-routing-scope', { scope, routeAllPlatforms: scope === 'all' || scope === true }),
     setRouteAllPlatforms: (routeAllPlatforms) => invoke('network:set-routing-scope', { routeAllPlatforms: Boolean(routeAllPlatforms) }),
     apply: () => invoke('network:apply'),

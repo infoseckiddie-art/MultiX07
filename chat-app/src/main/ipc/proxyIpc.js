@@ -214,6 +214,14 @@ function register(ipcMain, wrap, { torManager, networkManager, config, sessionSt
     return { ...result, data: tor.getStatus() };
   });
 
+  add('network:cancel-all', async () => {
+    if (networkManager) {
+      const result = await networkManager.cancelActiveOperations();
+      return { ...result, success: true, data: networkManager.getState() };
+    }
+    return { success: true, data: null };
+  });
+
   /* ---------- unified 5-mode network engine ---------- */
 
   add('network:get-state', async () => ({ success: true, data: networkManager.getState() }));

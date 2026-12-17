@@ -12,12 +12,23 @@ const { registerIpc } = require('./ipc');
 const { torManager } = require('./services/torManager');
 const { warpManager } = require('./services/warpManager');
 const { networkManager } = require('./services/networkManager');
+const processRegistry = require('./services/processRegistry');
 const config = require('./config');
 const sessionStore = require('./services/sessionStore');
 const { isGmailGoogleUrl } = require('./urlSecurity');
 
+const BOOT_AT = Date.now();
 let mainWindow = null;
 let apiClient = null;
+let backgroundEnginesStarted = false;
+
+function kickBackgroundEngines() {
+  if (backgroundEnginesStarted) return;
+  backgroundEnginesStarted = true;
+  void networkManager.startBackgroundEngines().catch((err) => {
+    console.error('[main] background engine start failed:', err && err.message ? err.message : err);
+  });
+}
 
 // Absolute file:// URL to the compiled webview preload. Exposed to the
 // renderer so `<webview preload=…>` is always a valid, existing URL. The
@@ -302,9 +313,17 @@ function createWindow() {
     mainWindow.webContents.openDevTools({ mode: 'detach' });
   }
 
-  mainWindow.webContents.on('did-finish-load', () => {
-    mainWindow.show();
-  });
+  let windowShown = false;
+  const showWindow = (reason) => {
+    if (windowShown || !mainWindow || mainWindow.isDestroyed()) return;
+    windowShown = true;
+    try { mainWindow.show(); } catch { /* ignore */ }
+    console.log(`[boot] window shown (${reason}) in ${Date.now() - BOOT_AT}ms`);
+    kickBackgroundEngines();
+  };
+
+  mainWindow.once('ready-to-show', () => showWindow('ready-to-show'));
+  mainWindow.webContents.on('did-finish-load', () => showWindow('did-finish-load'));
 
   // Isolated webview preload + strict preferences.
   mainWindow.webContents.on('will-attach-webview', (event, webPreferences, params) => {
@@ -425,16 +444,19 @@ app.whenReady().then(async () => {
   });
   registerIpc(ipcMain, { apiClient, sessionStore, torManager, networkManager, config, webviewPreloadUrl });
 
-  // Load encrypted network settings and enforce plan guard before any
-  // renderer/webview exists. Engines are manual-only and are started only
-  // if the saved configuration explicitly needs them.
-  try {
-    await networkManager.init();
-  } catch (err) {
+  // Fast init only: load encrypted network settings + plan guard and apply
+  // routing. Engine processes start after the window is visible so a cold
+  // start never waits on network I/O or VPN handshakes.
+  void networkManager.init().catch((err) => {
     console.error('[main] network init failed:', err && err.message);
-  }
+  });
 
   createWindow();
+
+  // Safety net: if ready-to-show never fires (e.g. renderer failed to load),
+  // still start background engines shortly after boot.
+  const fallback = setTimeout(kickBackgroundEngines, 2500);
+  fallback.unref?.();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -445,26 +467,44 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
-// ---- clean shutdown: kill Tor + any proxy child processes ----
+// ---- clean shutdown: cancel probes/connects, kill tracked engine children ----
 let quitting = false;
-app.on('before-quit', async (event) => {
-  if (quitting) return;
-  quitting = true;
-  event.preventDefault();
+
+async function performShutdown() {
   try {
     await Promise.race([
       networkManager.shutdown(),
-      new Promise((resolve) => setTimeout(resolve, 5000)),
+      new Promise((resolve) => setTimeout(resolve, 2500)),
     ]);
   } catch { /* ignore */ }
   try { networkManager.killSync(); } catch { /* ignore */ }
-  app.quit();
+  try { processRegistry.killAllSync(); } catch { /* ignore */ }
+}
+
+app.on('before-quit', (event) => {
+  if (quitting) return;
+  quitting = true;
+  event.preventDefault();
+  void performShutdown().finally(() => {
+    try { app.quit(); } catch { app.exit(0); }
+  });
 });
 
 app.on('will-quit', () => {
   // last-resort synchronous kill
   try { networkManager.killSync(); } catch { /* ignore */ }
+  try { processRegistry.killAllSync(); } catch { /* ignore */ }
 });
+
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.once(signal, () => {
+    if (quitting) return;
+    quitting = true;
+    void performShutdown().finally(() => {
+      try { app.exit(0); } catch { process.exit(0); }
+    });
+  });
+}
 
 // Electron proxy auth (`login` event): answer proxy challenges with
 // credentials from the active custom proxy. Never logs secrets.
@@ -475,4 +515,4 @@ app.on('login', (event, webContents, details, authInfo, callback) => {
 });
 
 // Expose window for IPC modules to reach. (apiClient assigned first.)
-global.multiX = { mainWindow: () => mainWindow, apiClient, config, torManager, warpManager, networkManager, sessionStore };
+global.multiX = { mainWindow: () => mainWindow, apiClient, config, torManager, warpManager, networkManager, sessionStore, processRegistry };

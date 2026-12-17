@@ -48,6 +48,11 @@ resources/sing-box/*/sing-box
 resources/sing-box/*/sing-box.exe
 wireproxy
 multix-vpn-engine
+# Bundled MultiX VPN engines (populated by scripts/prepare-vpn-binary.mjs)
+!resources/multix-vpn/**/multix-vpn-engine
+!resources/multix-vpn/**/multix-vpn-engine.exe
+!resources/multix-vpn/**/wireproxy
+!resources/multix-vpn/**/wireproxy.exe
 .cache/
 .parcel-cache/
 .vite/
