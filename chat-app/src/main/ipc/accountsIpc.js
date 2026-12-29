@@ -83,6 +83,23 @@ function defaultTranslatorSettings(platform) {
   };
 }
 
+// Per-account settings always win over defaults. In particular an explicit
+// `enabled: false` must survive listing/restart and never be replaced by the
+// platform default just because it is falsy.
+function resolveTranslatorSettings(platform, stored) {
+  const defaults = defaultTranslatorSettings(platform);
+  if (!stored || typeof stored !== 'object') return defaults;
+  const autoRaw = stored.autoTranslate !== undefined
+    ? stored.autoTranslate
+    : stored.outgoingAutoTranslate;
+  return {
+    enabled: stored.enabled === undefined ? defaults.enabled : stored.enabled === true,
+    autoTranslate: autoRaw === undefined ? defaults.autoTranslate : autoRaw !== false,
+    outgoingLanguage: stored.outgoingLanguage || stored.outgoingLang || defaults.outgoingLanguage,
+    incomingLanguage: stored.incomingLanguage || stored.incomingLang || defaults.incomingLanguage,
+  };
+}
+
 function mapAccount(raw, sessionStore, networkManager) {
   const accountId = String(raw._id || raw.id);
   const platform = inferPlatform(raw);
@@ -95,13 +112,48 @@ function mapAccount(raw, sessionStore, networkManager) {
     partitionName: raw.partitionName,
     platformUrl: raw.platformUrl || '',
     note: prefs.note || '',
-    translatorSettings: prefs.translatorSettings || defaultTranslatorSettings(platform),
+    translatorSettings: resolveTranslatorSettings(platform, prefs.translatorSettings),
     createdAt: raw.createdAt ? new Date(raw.createdAt).getTime() : Date.now(),
     active: false,
     network: networkManager && typeof networkManager.getAccountNetwork === 'function'
       ? networkManager.getAccountNetwork(accountId, raw.partitionName || null)
       : null,
   };
+}
+
+function effectiveAccountLimit(user, networkManager) {
+  const configuredMax = Number(user && user.maxAccounts);
+  const isPro = networkManager && typeof networkManager.isPro === 'function'
+    ? networkManager.isPro()
+    : false;
+  // Never treat an expired/non-Pro cached user with maxAccounts === 0 as
+  // unlimited: fall back to the 3-account Free limit per platform.
+  return Number.isFinite(configuredMax) && (configuredMax > 0 || isPro)
+    ? configuredMax
+    : 3;
+}
+
+function lockedAccountIdsFor(user, accounts, networkManager) {
+  const locked = new Set();
+  const max = effectiveAccountLimit(user, networkManager);
+  if (max === 0) return locked;
+
+  const groups = new Map();
+  for (const account of accounts || []) {
+    if (!account) continue;
+    const platform = normalizePlatform(account.platform);
+    if (!groups.has(platform)) groups.set(platform, []);
+    groups.get(platform).push(account);
+  }
+  for (const group of groups.values()) {
+    const ordered = [...group].sort((a, b) => {
+      const byCreated = (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0);
+      if (byCreated !== 0) return byCreated;
+      return String(a.accountId || '').localeCompare(String(b.accountId || ''));
+    });
+    ordered.slice(max).forEach((account) => locked.add(account.accountId));
+  }
+  return locked;
 }
 
 function register(ipcMain, wrap, { apiClient, sessionStore, config, networkManager }) {
@@ -112,8 +164,12 @@ function register(ipcMain, wrap, { apiClient, sessionStore, config, networkManag
       wrap(async () => {
         const { accounts, meta } = await apiClient.accounts();
         const mapped = accounts.map((account) => mapAccount(account, sessionStore, networkManager));
+        const lockedIds = lockedAccountIdsFor(sessionStore.getUser(), mapped, networkManager);
         if (networkManager) {
           for (const account of mapped) {
+            // Locked accounts (beyond the Free per-platform limit after Pro
+            // expiry) must not register/apply network sessions until unlocked.
+            if (lockedIds.has(account.accountId)) continue;
             networkManager.registerPartition(account.partitionName, account.platform, account.accountId);
             // Apply the current route before any webview for this partition is
             // attached/navigates, so startup/restore traffic never starts Direct.
@@ -140,8 +196,7 @@ function register(ipcMain, wrap, { apiClient, sessionStore, config, networkManag
       });
 
       const user = sessionStore.getUser();
-      const configuredMax = Number(user && user.maxAccounts);
-      const max = Number.isFinite(configuredMax) ? configuredMax : 3;
+      const max = effectiveAccountLimit(user, networkManager);
       if (max !== 0) {
         const { accounts } = await apiClient.accounts();
         const platformCount = accounts.filter(
@@ -256,7 +311,15 @@ function register(ipcMain, wrap, { apiClient, sessionStore, config, networkManag
         return { success: false, error: 'accountId required', code: 'BAD_REQUEST' };
       }
       const prefs = sessionStore.getPref(accountPrefsKey(accountId), {});
-      const settings = prefs.translatorSettings || defaultTranslatorSettings();
+      let platform = '';
+      if (!prefs.translatorSettings) {
+        try {
+          const { accounts } = await apiClient.accounts();
+          const raw = (accounts || []).find((item) => String(item._id || item.id) === String(accountId));
+          if (raw) platform = inferPlatform(raw);
+        } catch { /* fall back to generic defaults */ }
+      }
+      const settings = resolveTranslatorSettings(platform, prefs.translatorSettings);
       return { success: true, data: { settings } };
     })
   );
@@ -269,9 +332,9 @@ function register(ipcMain, wrap, { apiClient, sessionStore, config, networkManag
         return { success: false, error: 'accountId and settings required', code: 'BAD_REQUEST' };
       }
       const prefs = sessionStore.getPref(accountPrefsKey(accountId), {});
-      prefs.translatorSettings = settings;
+      prefs.translatorSettings = { ...(prefs.translatorSettings || {}), ...settings };
       sessionStore.setPref(accountPrefsKey(accountId), prefs);
-      return { success: true, data: { settings } };
+      return { success: true, data: { settings: prefs.translatorSettings } };
     })
   );
   channels.push('accounts:translator:set');

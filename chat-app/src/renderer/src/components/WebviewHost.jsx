@@ -7,12 +7,12 @@
    parsing.
 ============================================================= */
 
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { isTranslatablePlatform, platformUrl, PROXY_PLATFORMS, webviewUserAgent } from '@renderer/config/platforms';
 import { useAccountsStore } from '@renderer/store/useAccountsStore';
 import { useSystemStore } from '@renderer/store/useSystemStore';
 import { useUiStore } from '@renderer/store/useUiStore';
-import { AlertTriangle, Globe2, RefreshCw } from 'lucide-react';
+import { AlertTriangle, Crown, Globe2, RefreshCw } from 'lucide-react';
 import Button from '@renderer/components/ui/Button';
 import Spinner from '@renderer/components/ui/Spinner';
 import WorkspaceToolbar from './WorkspaceToolbar';
@@ -29,6 +29,8 @@ const INITIAL_LOAD_TIMEOUT = 10000;
 // TikTok) keep background iframes/trackers loading forever, so a stop event
 // may never arrive on slow/VPN connections.
 const REFRESH_SAFETY_TIMEOUT = 10000;
+const UPGRADE_URL = 'https://multix07.com/app/subscription';
+const EMPTY_SET = new Set();
 
 const unreadRe = /\((\d+)\)/;
 
@@ -154,6 +156,43 @@ function normalizePlatformId(platform) {
   return String(platform || '').trim().toLowerCase();
 }
 
+function isTikTokPlatform(platform) {
+  return normalizePlatformId(platform) === 'tiktok';
+}
+
+function setWebviewAudioMuted(wv, muted) {
+  if (!wv) return;
+  try {
+    if (typeof wv.setAudioMuted === 'function') wv.setAudioMuted(Boolean(muted));
+  } catch { /* webview must be attached/dom-ready first */ }
+}
+
+function pauseWebviewMedia(wv) {
+  if (!wv) return;
+  try {
+    const result = wv.executeJavaScript(`
+      (() => {
+        document.querySelectorAll('video, audio').forEach((m) => {
+          try { m.pause(); } catch {}
+        });
+        document.querySelectorAll('iframe').forEach((iframe) => {
+          try {
+            const d = iframe.contentDocument || iframe.contentWindow.document;
+            if (d) d.querySelectorAll('video, audio').forEach((m) => { try { m.pause(); } catch {} });
+          } catch {}
+        });
+      })();
+    `);
+    if (result && typeof result.catch === 'function') result.catch(() => {});
+  } catch { /* webview may be gone */ }
+}
+
+function hardSilenceWebview(wv) {
+  if (!wv) return;
+  setWebviewAudioMuted(wv, true);
+  pauseWebviewMedia(wv);
+}
+
 function translatorSettingsFor(account) {
   const platform = normalizePlatformId(account.platform);
   const stored = account.translatorSettings || {};
@@ -172,17 +211,26 @@ function translatorSettingsFor(account) {
 }
 
 function translatorEnabledFor(account) {
-  // WhatsApp translation is always on for translatable accounts; other platforms
-  // honour the per-account toggle. No plan gating: Free and Pro users alike get
+  // Every translatable platform, including WhatsApp, honours the explicit
+  // per-account toggle. An explicit `enabled: false` must never be overridden
+  // by platform defaults. No plan gating: Free and Pro users alike get
   // outgoing + incoming live translation whenever it is enabled.
-  if (normalizePlatformId(account.platform) === 'whatsapp') return true;
   return Boolean(translatorSettingsFor(account).enabled);
 }
 
-export default function WebviewHost({ activeAccountId, accounts, onAccountChange, isPro = false }) {
+export default function WebviewHost({
+  activeAccountId,
+  accounts,
+  onAccountChange,
+  isPro = false,
+  lockedAccountIds = null,
+  onRefreshPlan,
+  onRenewPro,
+}) {
   const containerRef = useRef(null);
   const viewElements = useRef(new Map());
   const webviewCleanupsRef = useRef(new Map());
+  const webviewStartedRef = useRef(new Set());
   const loadedOnceRef = useRef(new Set());
   const domReadyRef = useRef(new Set());
   const failedRef = useRef(new Set());
@@ -195,13 +243,22 @@ export default function WebviewHost({ activeAccountId, accounts, onAccountChange
   const routeSignaturesRef = useRef(new Map());
   const routeReloadTimers = useRef(new Map());
   const accountsRef = useRef(accounts);
+  const activeAccountIdRef = useRef(activeAccountId);
   const isProRef = useRef(isPro);
+  const lockedSet = useMemo(() => {
+    if (!lockedAccountIds) return EMPTY_SET;
+    if (lockedAccountIds instanceof Set) return lockedAccountIds;
+    return new Set(lockedAccountIds);
+  }, [lockedAccountIds]);
+  const lockedSetRef = useRef(lockedSet);
   const [preloadUrl, setPreloadUrl] = useState('');
   const [loading, setLoading] = useState(() => new Set());
   const [refreshing, setRefreshing] = useState(() => new Set());
   const [scales, setScales] = useState({});
   const [errors, setErrors] = useState({});
   const [loadNotices, setLoadNotices] = useState({});
+  const [planRefreshing, setPlanRefreshing] = useState(false);
+  const [planFeedback, setPlanFeedback] = useState(null);
 
   const { setUnread, setStatus } = useAccountsStore();
   const openModal = useUiStore((state) => state.openModal);
@@ -217,7 +274,9 @@ export default function WebviewHost({ activeAccountId, accounts, onAccountChange
   const cancelNetwork = useSystemStore((state) => state.cancelNetwork);
 
   accountsRef.current = accounts;
+  activeAccountIdRef.current = activeAccountId;
   isProRef.current = isPro;
+  lockedSetRef.current = lockedSet;
 
   const showLoadNotice = useCallback((accountId) => {
     setLoadNotices((prev) => (prev[accountId] ? prev : { ...prev, [accountId]: true }));
@@ -230,6 +289,43 @@ export default function WebviewHost({ activeAccountId, accounts, onAccountChange
       delete next[accountId];
       return next;
     });
+  }, []);
+
+  const applyWebviewAudioPolicy = useCallback((wv, accountId, forceMuted = false) => {
+    if (!wv) return;
+    const active = !forceMuted && activeAccountIdRef.current === accountId;
+    setWebviewAudioMuted(wv, !active);
+    if (!active) pauseWebviewMedia(wv);
+  }, []);
+
+  const teardownWebview = useCallback((accountId) => {
+    const wv = viewElements.current.get(accountId);
+    if (wv) {
+      hardSilenceWebview(wv);
+      const cleanups = webviewCleanupsRef.current.get(accountId);
+      if (cleanups) {
+        cleanups.forEach((cleanup) => {
+          try { cleanup(); } catch { /* ignore */ }
+        });
+      }
+      try { wv.remove(); } catch {
+        try { if (wv.parentNode) wv.parentNode.removeChild(wv); } catch { /* ignore */ }
+      }
+    }
+    viewElements.current.delete(accountId);
+    webviewCleanupsRef.current.delete(accountId);
+    webviewStartedRef.current.delete(accountId);
+    loadedOnceRef.current.delete(accountId);
+    domReadyRef.current.delete(accountId);
+    failedRef.current.delete(accountId);
+    failedMainFrameRef.current.delete(accountId);
+    routeSignaturesRef.current.delete(accountId);
+    const fallback = fallbackTimers.current.get(accountId);
+    if (fallback) { clearTimeout(fallback); fallbackTimers.current.delete(accountId); }
+    const refresh = refreshTimers.current.get(accountId);
+    if (refresh) { clearTimeout(refresh); refreshTimers.current.delete(accountId); }
+    const routeReload = routeReloadTimers.current.get(accountId);
+    if (routeReload) { clearTimeout(routeReload); routeReloadTimers.current.delete(accountId); }
   }, []);
 
   const routeSignatureFor = useCallback((account) => {
@@ -436,6 +532,7 @@ export default function WebviewHost({ activeAccountId, accounts, onAccountChange
   }, [setStatus]);
 
   const createWebview = useCallback((account) => {
+    if (!account || lockedSetRef.current.has(account.accountId)) return null;
     if (viewElements.current.has(account.accountId)) return viewElements.current.get(account.accountId);
     const translatorPlatform = isTranslatablePlatform(account.platform);
     // The translator preload is only attached to Telegram/WhatsApp. Other
@@ -459,6 +556,10 @@ export default function WebviewHost({ activeAccountId, accounts, onAccountChange
     layoutWebview(wv, false);
 
     const platform = account.platform;
+    const accountIsTikTok = isTikTokPlatform(platform);
+    try { wv.dataset.multixPlatform = normalizePlatformId(platform); } catch { /* ignore */ }
+    // Start TikTok muted before any page load; it is unmuted only while active.
+    if (accountIsTikTok) setWebviewAudioMuted(wv, true);
 
     const cleanups = [];
     const listen = (target, type, handler, options) => {
@@ -598,13 +699,23 @@ export default function WebviewHost({ activeAccountId, accounts, onAccountChange
     // must also never flip the Refresh button into its spinning state — the
     // spinner is driven solely by explicit user refreshes.
     listen(wv, 'did-start-loading', () => {
+      applyWebviewAudioPolicy(wv, accountId);
       clearLoadNotice(accountId);
       if (loadedOnceRef.current.has(accountId)) return;
       updateLoading(accountId, true);
     });
-    listen(wv, 'dom-ready', onDomReady);
-    listen(wv, 'did-stop-loading', onStoppedLoading);
-    listen(wv, 'did-finish-load', onFinishedLoad);
+    listen(wv, 'dom-ready', () => {
+      applyWebviewAudioPolicy(wv, accountId);
+      onDomReady();
+    });
+    listen(wv, 'did-stop-loading', () => {
+      applyWebviewAudioPolicy(wv, accountId);
+      onStoppedLoading();
+    });
+    listen(wv, 'did-finish-load', () => {
+      applyWebviewAudioPolicy(wv, accountId);
+      onFinishedLoad();
+    });
     listen(wv, 'render-process-gone', () => finishRefreshing(accountId));
     listen(wv, 'crashed', () => finishRefreshing(accountId));
 
@@ -667,8 +778,13 @@ export default function WebviewHost({ activeAccountId, accounts, onAccountChange
     containerRef.current.appendChild(wv);
     viewElements.current.set(accountId, wv);
 
-    // Active accounts load immediately, with no artificial queue delay.
-    wv.src = targetUrl;
+    // Active accounts load immediately. TikTok webviews stay unloaded until
+    // their account is explicitly selected/visible in this session.
+    const activeAtCreate = activeAccountIdRef.current === accountId;
+    if (!accountIsTikTok || activeAtCreate) {
+      wv.src = targetUrl;
+      webviewStartedRef.current.add(accountId);
+    }
 
     // Safety net: never let a stalled third-party tracker keep the blocking
     // overlay up on an already-visible page.
@@ -680,9 +796,19 @@ export default function WebviewHost({ activeAccountId, accounts, onAccountChange
     fallbackTimers.current.set(accountId, fallbackTimer);
 
     return wv;
-  }, [preloadUrl, sendTranslatorConfig, setUnread, setStatus, updateLoading, finishRefreshing, applyZoom, clearLoadNotice, showLoadNotice]);
+  }, [preloadUrl, sendTranslatorConfig, setUnread, setStatus, updateLoading, finishRefreshing, applyZoom, clearLoadNotice, showLoadNotice, applyWebviewAudioPolicy]);
 
   useEffect(() => () => {
+    // Mute, pause and remove every webview so no hidden account (TikTok in
+    // particular) can keep playing audio after leaving its platform view.
+    viewElements.current.forEach((wv) => {
+      hardSilenceWebview(wv);
+      try { wv.remove(); } catch {
+        try { if (wv.parentNode) wv.parentNode.removeChild(wv); } catch { /* ignore */ }
+      }
+    });
+    viewElements.current.clear();
+    webviewStartedRef.current.clear();
     fallbackTimers.current.forEach((timer) => clearTimeout(timer));
     fallbackTimers.current.clear();
     refreshTimers.current.forEach((timer) => clearTimeout(timer));
@@ -737,13 +863,74 @@ export default function WebviewHost({ activeAccountId, accounts, onAccountChange
     });
   }, [routeSignatureFor, clearLoadNotice]);
 
-  // Auto-activate the first account immediately so it owns the network/CPU
-  // instead of waiting for a staggered background preload.
+  // Drop (and fully silence) webviews that no longer belong to the current
+  // platform view OR have become locked after Pro expiry. Session partitions
+  // (persist:*) are never cleared here, so login data is preserved for renewal.
   useEffect(() => {
-    if (activeAccountId) return;
+    const allowed = new Set(
+      accounts
+        .filter((account) => !lockedSet.has(account.accountId))
+        .map((account) => account.accountId)
+    );
+    Array.from(viewElements.current.keys()).forEach((id) => {
+      if (allowed.has(id)) return;
+      teardownWebview(id);
+      setStatus(id, 'idle');
+      setUnread(id, 0);
+      setLoading((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+      setRefreshing((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+      setErrors((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      setLoadNotices((prev) => {
+        if (!prev[id]) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    });
+  }, [accounts, lockedSet, teardownWebview, setStatus, setUnread]);
+
+  // Auto-activate the first unlocked account immediately so it owns the
+  // network/CPU instead of waiting for a staggered background preload. TikTok
+  // is excluded: its webview must not mount/load until the user explicitly
+  // selects it.
+  const autoSelectContextRef = useRef(null);
+  useEffect(() => {
+    const previous = autoSelectContextRef.current;
+    const contextChanged = !previous
+      || previous.accounts !== accounts
+      || previous.lockedSet !== lockedSet;
+    autoSelectContextRef.current = { accounts, lockedSet };
+
     if (!accounts.length) return;
-    onAccountChange(accounts[0].accountId);
-  }, [activeAccountId, accounts, onAccountChange]);
+    const active = activeAccountId
+      ? accounts.find((account) => account.accountId === activeAccountId)
+      : null;
+    if (active && !lockedSet.has(active.accountId)) return;
+    // Preserve a locked account the user explicitly clicked so the locked
+    // overlay stays reachable; only auto-switch on platform/plan changes.
+    if (active && !contextChanged) return;
+    const first = accounts.find(
+      (account) => !lockedSet.has(account.accountId) && !isTikTokPlatform(account.platform)
+    );
+    if (!first) return;
+    if (first.accountId === activeAccountId) return;
+    onAccountChange(first.accountId);
+  }, [activeAccountId, accounts, lockedSet, onAccountChange]);
 
   // Push live config updates whenever the account settings change
   // (toggle ON/OFF, outgoing/incoming language changes).
@@ -766,37 +953,49 @@ export default function WebviewHost({ activeAccountId, accounts, onAccountChange
 
   // Switch active account.
   useEffect(() => {
-    if (!activeAccountId) return;
+    if (!activeAccountId || lockedSet.has(activeAccountId)) {
+      // Nothing selected or the active account is locked: silence everything
+      // and never mount/load a webview/session for a locked account.
+      viewElements.current.forEach((wv, id) => {
+        applyWebviewAudioPolicy(wv, id, true);
+        layoutWebview(wv, false);
+        wv.classList.add('hidden');
+      });
+      return;
+    }
     let target = viewElements.current.get(activeAccountId);
+    let activeAcc = accountsRef.current.find((a) => a.accountId === activeAccountId);
     if (!target) {
       const acc = accounts.find((a) => a.accountId === activeAccountId);
       if (!acc) return;
       updateLoading(activeAccountId, true);
       createWebview(acc);
       target = viewElements.current.get(activeAccountId);
+      activeAcc = acc;
       if (!target) return;
     }
 
-    // Pause media in every other webview.
+    // Mute + pause media in every other webview (TikTok and any hidden media).
     viewElements.current.forEach((wv, id) => {
       if (id === activeAccountId) return;
-      try {
-        wv.executeJavaScript(`
-          (() => {
-            document.querySelectorAll('video, audio').forEach((m) => m.pause());
-            document.querySelectorAll('iframe').forEach((iframe) => {
-              try { const d = iframe.contentDocument || iframe.contentWindow.document; if (d) d.querySelectorAll('video, audio').forEach((m) => m.pause()); } catch {}
-            });
-          })();
-        `).catch(() => {});
-      } catch {}
+      applyWebviewAudioPolicy(wv, id, true);
       layoutWebview(wv, false);
       wv.classList.add('hidden');
     });
 
-    // Show + focus target.
+    // Lazily load a TikTok webview the first time its account becomes active.
+    if (isTikTokPlatform(activeAcc?.platform) && !webviewStartedRef.current.has(activeAccountId)) {
+      const targetUrl = webviewTargetUrl(activeAcc);
+      if (targetUrl) {
+        webviewStartedRef.current.add(activeAccountId);
+        try { target.src = targetUrl; } catch { /* ignore */ }
+      }
+    }
+
+    // Show + focus target and unmute only the visible/active webview.
     layoutWebview(target, true);
     target.classList.remove('hidden');
+    applyWebviewAudioPolicy(target, activeAccountId);
     applyZoom(activeAccountId);
 
     // Re-assert translator config when switching chats/accounts.
@@ -804,7 +1003,7 @@ export default function WebviewHost({ activeAccountId, accounts, onAccountChange
 
     // Clear badge for the now-active account.
     setUnread(activeAccountId, 0);
-  }, [activeAccountId, accounts, setUnread, createWebview, updateLoading, sendTranslatorConfig, applyZoom]);
+  }, [activeAccountId, accounts, lockedSet, setUnread, createWebview, updateLoading, sendTranslatorConfig, applyZoom, applyWebviewAudioPolicy]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -849,7 +1048,8 @@ export default function WebviewHost({ activeAccountId, accounts, onAccountChange
   }, [isPro]);
 
   const activeAccount = activeAccountId ? accounts.find((account) => account.accountId === activeAccountId) : null;
-  const activeError = activeAccountId ? errors[activeAccountId] : null;
+  const activeLocked = Boolean(activeAccount && lockedSet.has(activeAccount.accountId));
+  const activeError = !activeLocked && activeAccountId ? errors[activeAccountId] : null;
   const activeEngine = routeEngineFor(activeAccount);
   const engineErrorText = activeEngine?.state === 'error'
     ? (activeEngine.message || 'The route engine is unavailable.')
@@ -857,12 +1057,63 @@ export default function WebviewHost({ activeAccountId, accounts, onAccountChange
   const isEngineFailure = Boolean(engineErrorText);
   // The engine error takes precedence over a webview load error so the exact
   // reason (e.g. a WARP UDP handshake timeout) is always shown.
-  const overlayError = engineErrorText || activeError;
-  const overlayConnecting = !overlayError && activeEngine?.state === 'connecting';
-  const activeIsLoading = activeAccountId
+  const overlayError = activeLocked ? null : (engineErrorText || activeError);
+  const overlayConnecting = !activeLocked && !overlayError && activeEngine?.state === 'connecting';
+  const activeIsLoading = !activeLocked && (activeAccountId
     ? loading.has(activeAccountId) && !overlayError
-    : loading.size > 0;
+    : loading.size > 0);
   const canSwitchToDirect = Boolean(activeAccount && activeEngine && activeEngine.mode !== 'direct');
+
+  useEffect(() => {
+    setPlanFeedback(null);
+  }, [activeAccountId]);
+
+  const handleRenewPro = useCallback(() => {
+    if (typeof onRenewPro === 'function') {
+      onRenewPro();
+      return;
+    }
+    try {
+      window.multix?.system?.openExternal(UPGRADE_URL);
+    } catch { /* ignore */ }
+  }, [onRenewPro]);
+
+  const handleRefreshPlan = useCallback(async () => {
+    if (typeof onRefreshPlan !== 'function') return;
+    setPlanRefreshing(true);
+    setPlanFeedback(null);
+    try {
+      const result = await onRefreshPlan();
+      if (result && result.isPro) {
+        setPlanFeedback({
+          tone: 'success',
+          message: 'Pro is active again. Restoring your accounts with their existing sessions…',
+        });
+      } else if (result && result.offline) {
+        setPlanFeedback({
+          tone: 'warning',
+          message: 'Could not reach MultiX. Check your connection and try Refresh Plan again.',
+        });
+      } else if (result && result.activated === false) {
+        setPlanFeedback({
+          tone: 'warning',
+          message: 'Your desktop session is no longer active. Please sign in again.',
+        });
+      } else {
+        setPlanFeedback({
+          tone: 'warning',
+          message: 'Your plan still shows Free/Basic. If you just renewed, wait a moment and click Refresh Plan again.',
+        });
+      }
+    } catch (err) {
+      setPlanFeedback({
+        tone: 'danger',
+        message: err && err.message ? err.message : 'Could not refresh plan status.',
+      });
+    } finally {
+      setPlanRefreshing(false);
+    }
+  }, [onRefreshPlan]);
 
   const reconnectEngine = useCallback(async (mode) => {
     if (!mode || mode === 'direct' || mode === 'custom') return { success: false };
@@ -992,15 +1243,15 @@ export default function WebviewHost({ activeAccountId, accounts, onAccountChange
   const activeScale = isPro
     ? (activeAccountId ? (scales[activeAccountId] ?? readWebviewScale(activeAccountId)) : DEFAULT_WEBVIEW_SCALE)
     : DEFAULT_WEBVIEW_SCALE;
-  const activeNotice = activeAccountId ? Boolean(loadNotices[activeAccountId]) : false;
+  const activeNotice = !activeLocked && activeAccountId ? Boolean(loadNotices[activeAccountId]) : false;
   const activeStatus = (overlayError || activeNotice) ? 'error'
     : (overlayConnecting || activeIsLoading) ? 'loading'
       : activeAccount ? 'ready' : 'idle';
-  const activeRefreshing = activeAccountId ? refreshing.has(activeAccountId) : false;
+  const activeRefreshing = !activeLocked && activeAccountId ? refreshing.has(activeAccountId) : false;
 
   return (
     <div className="relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden bg-app">
-      {activeAccount ? (
+      {activeAccount && !activeLocked ? (
         <WorkspaceToolbar
           account={activeAccount}
           status={activeStatus}
@@ -1013,7 +1264,7 @@ export default function WebviewHost({ activeAccountId, accounts, onAccountChange
           onLockedControl={lockedScaleControl}
         />
       ) : null}
-      {activeAccount && activeNotice && !overlayError ? (
+      {activeAccount && !activeLocked && activeNotice && !overlayError ? (
         <div
           role="status"
           className="flex flex-shrink-0 items-center gap-2 border-b border-warning/30 bg-warning/10 px-3 py-1.5 text-[11px] font-medium text-warning-strong"
@@ -1036,9 +1287,57 @@ export default function WebviewHost({ activeAccountId, accounts, onAccountChange
       <div
         ref={containerRef}
         className="relative min-h-0 min-w-0 w-full flex-1 overflow-hidden bg-app"
-        aria-busy={Boolean(activeIsLoading || overlayConnecting)}
+        aria-busy={Boolean(!activeLocked && (activeIsLoading || overlayConnecting))}
       >
-        {overlayError ? (
+        {activeLocked ? (
+          <div
+            role="alert"
+            aria-label="Pro Plan Required"
+            className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-app p-6 text-center animate-fade-in"
+          >
+            <span className="flex h-12 w-12 items-center justify-center rounded-2xl border border-warning/30 bg-warning/10 text-warning-strong">
+              <Crown className="h-5 w-5" aria-hidden="true" />
+            </span>
+            <div className="max-w-md">
+              <p className="text-sm font-semibold text-ink">
+                Pro Plan Required
+              </p>
+              <p className="mt-1.5 text-xs leading-5 text-ink-secondary">
+                Your Pro subscription has expired. Free plan includes up to 3 active accounts per platform.
+              </p>
+              <p className="mt-2 text-xs leading-5 text-ink-muted">
+                Your account data and login sessions are safely saved. Renew Pro to continue using this account.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <Button variant="pro" size="sm" icon={Crown} onClick={handleRenewPro}>
+                Renew Pro
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={RefreshCw}
+                loading={planRefreshing}
+                onClick={handleRefreshPlan}
+              >
+                Refresh Plan
+              </Button>
+            </div>
+            {planFeedback ? (
+              <p
+                className={
+                  planFeedback.tone === 'success'
+                    ? 'max-w-md rounded-lg border border-success/25 bg-success/10 px-3 py-2 text-[11px] leading-5 text-success-strong'
+                    : planFeedback.tone === 'danger'
+                      ? 'max-w-md rounded-lg border border-danger/25 bg-danger/10 px-3 py-2 text-[11px] leading-5 text-danger-strong'
+                      : 'max-w-md rounded-lg border border-warning/25 bg-warning/10 px-3 py-2 text-[11px] leading-5 text-warning-strong'
+                }
+              >
+                {planFeedback.message}
+              </p>
+            ) : null}
+          </div>
+        ) : overlayError ? (
           <div
             role="alert"
             className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-app p-6 text-center animate-fade-in"

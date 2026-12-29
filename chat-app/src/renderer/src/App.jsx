@@ -8,7 +8,9 @@ import { useAuthStore } from '@renderer/store/useAuthStore';
 import { useAccountsStore } from '@renderer/store/useAccountsStore';
 import { useUiStore } from '@renderer/store/useUiStore';
 import { useSystemStore } from '@renderer/store/useSystemStore';
-import { isProUser, isExpiredUser, canAddAccount, accountLimit } from '@renderer/utils/plan';
+import {
+  isProUser, isExpiredUser, canAddAccount, accountLimit, getLockedAccountIds,
+} from '@renderer/utils/plan';
 import { PLATFORM_IDS, PLATFORMS, platformUrl } from '@renderer/config/platforms';
 import Sidebar from '@renderer/components/Sidebar';
 import SubPanel from './components/SubPanel';
@@ -25,9 +27,12 @@ import Spinner from '@renderer/components/ui/Spinner';
 
 const UPDATE_CHECK_INTERVAL_MS = 60 * 1000;
 const UPDATE_FOCUS_DEBOUNCE_MS = 30 * 1000;
+const PLAN_FOCUS_THROTTLE_MS = 15 * 1000;
 
 export default function App() {
-  const { activated, user, checkStatus, startPolling, stopPolling, logout } = useAuthStore();
+  const {
+    activated, user, checkStatus, refreshSubscription, startPolling, stopPolling, logout,
+  } = useAuthStore();
   const {
     accounts,
     activeAccountId,
@@ -55,6 +60,7 @@ export default function App() {
 
   const [mounted, setMounted] = useState(false);
   const lastFocusCheckRef = useRef(0);
+  const lastPlanCheckRef = useRef(0);
 
   const viewAccounts = useMemo(
     () => (PLATFORM_IDS.includes(view) ? accounts.filter((account) => account.platform === view) : []),
@@ -63,6 +69,10 @@ export default function App() {
   const viewActiveAccountId = useMemo(
     () => (viewAccounts.some((account) => account.accountId === activeAccountId) ? activeAccountId : null),
     [viewAccounts, activeAccountId]
+  );
+  const lockedAccountIds = useMemo(
+    () => getLockedAccountIds(user, accounts),
+    [user, accounts]
   );
 
   useEffect(() => {
@@ -129,6 +139,20 @@ export default function App() {
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, [checkForUpdates]);
+
+  // Re-validate plan/subscription status on focus (throttled) so an expired
+  // Pro plan locks extra accounts promptly without a manual re-login.
+  useEffect(() => {
+    const onFocus = () => {
+      if (!useAuthStore.getState().activated) return;
+      const now = Date.now();
+      if (now - lastPlanCheckRef.current < PLAN_FOCUS_THROTTLE_MS) return;
+      lastPlanCheckRef.current = now;
+      void refreshSubscription();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [refreshSubscription]);
 
   useEffect(() => {
     syncResolvedTheme();
@@ -235,6 +259,12 @@ export default function App() {
     }
   };
 
+  const refreshPlan = async () => {
+    const result = await refreshSubscription();
+    const nextUser = (result && result.user) || useAuthStore.getState().user;
+    return { ...(result || {}), isPro: isProUser(nextUser) };
+  };
+
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-app">
       <Sidebar isPro={isPro} user={user} />
@@ -264,6 +294,7 @@ export default function App() {
                 canAdd={canAddAccount(user, accounts, view)}
                 isPro={isPro}
                 limit={limit}
+                lockedAccountIds={lockedAccountIds}
                 collapsed={subPanelCollapsed}
               />
               <WebviewHost
@@ -271,6 +302,9 @@ export default function App() {
                 accounts={viewAccounts}
                 onAccountChange={setActiveAccountId}
                 isPro={isPro}
+                lockedAccountIds={lockedAccountIds}
+                onRefreshPlan={refreshPlan}
+                onRenewPro={openUpgradeDashboard}
               />
               <ToolDrawer isOpen={drawerOpen} onClose={() => setDrawerOpen(false)} />
             </div>

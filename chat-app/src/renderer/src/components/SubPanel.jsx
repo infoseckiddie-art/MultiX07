@@ -25,6 +25,7 @@ export default function SubPanel({
   canAdd,
   isPro,
   limit = 0,
+  lockedAccountIds = null,
   collapsed = false,
 }) {
   const {
@@ -40,6 +41,14 @@ export default function SubPanel({
   const torState = useSystemStore((state) => state.tor);
   const count = accounts.length;
   const limitLabel = limit === 0 ? `${count} / ∞` : `${count} / ${limit}`;
+  const lockedIds = lockedAccountIds instanceof Set
+    ? lockedAccountIds
+    : new Set(lockedAccountIds || []);
+  const sortedAccounts = [...accounts].sort((a, b) => {
+    const aLocked = lockedIds.has(a.accountId) ? 1 : 0;
+    const bLocked = lockedIds.has(b.accountId) ? 1 : 0;
+    return aLocked - bLocked;
+  });
 
   const accountRoutes = accounts.map((account) => {
     const override = accountOverrides?.[account.accountId] || account.network || null;
@@ -170,11 +179,12 @@ export default function SubPanel({
             />
           ) : (
             <div className="space-y-1.5">
-              {accounts.map((account) => (
+              {sortedAccounts.map((account) => (
                 <AccountCard
                   key={account.accountId}
                   account={account}
                   isPro={isPro}
+                  locked={lockedIds.has(account.accountId)}
                   platform={platform}
                   active={activeAccountId === account.accountId}
                   status={statusByAccount[account.accountId] || 'idle'}

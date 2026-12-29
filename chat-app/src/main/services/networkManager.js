@@ -104,9 +104,16 @@ function singBoxReleaseTarget() {
   return { osName, arch, ext };
 }
 
-async function fetchBuffer(url, timeoutMs = 180000) {
+async function fetchBuffer(url, timeoutMs = 180000, externalSignal = null) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onExternalAbort = () => {
+    try { controller.abort(); } catch { /* ignore */ }
+  };
+  if (externalSignal) {
+    if (externalSignal.aborted) onExternalAbort();
+    else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
   try {
     const response = await fetch(url, {
       headers: { 'User-Agent': 'MultiX' },
@@ -117,16 +124,17 @@ async function fetchBuffer(url, timeoutMs = 180000) {
     return Buffer.from(await response.arrayBuffer());
   } finally {
     clearTimeout(timer);
+    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
   }
 }
 
-async function resolveSingBoxAsset() {
+async function resolveSingBoxAsset(signal = null) {
   const override = String(process.env.MULTIX_SINGBOX_URL || '').trim();
   if (override) {
     const name = path.basename(new URL(override).pathname) || `${SINGBOX_NAME}.archive`;
     return { url: override, name };
   }
-  const payload = JSON.parse((await fetchBuffer(SINGBOX_RELEASE_API, 30000)).toString('utf8'));
+  const payload = JSON.parse((await fetchBuffer(SINGBOX_RELEASE_API, 30000, signal)).toString('utf8'));
   const assets = Array.isArray(payload && payload.assets) ? payload.assets : [];
   const target = singBoxReleaseTarget();
   const match = assets.find((asset) => {
@@ -141,12 +149,15 @@ async function resolveSingBoxAsset() {
   return { url: match.browser_download_url, name: match.name };
 }
 
-async function downloadSingBoxBinary() {
+async function downloadSingBoxBinary(signal = null) {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'multix-singbox-'));
   try {
-    const asset = await resolveSingBoxAsset();
+    if (signal && signal.aborted) throw new Error('download cancelled');
+    const asset = await resolveSingBoxAsset(signal);
+    if (signal && signal.aborted) throw new Error('download cancelled');
     const archivePath = path.join(tempDir, asset.name || `${SINGBOX_NAME}.archive`);
-    const data = await fetchBuffer(asset.url);
+    const data = await fetchBuffer(asset.url, 180000, signal);
+    if (signal && signal.aborted) throw new Error('download cancelled');
     fs.writeFileSync(archivePath, data);
 
     let sourcePath = archivePath;
@@ -160,6 +171,7 @@ async function downloadSingBoxBinary() {
         stdio: 'ignore',
         timeout: 60000,
       });
+      if (signal && signal.aborted) throw new Error('download cancelled');
       if (extracted.error || extracted.status !== 0) throw new Error('Failed to extract sing-box archive');
       sourcePath = findSingBoxBinary(extractDir);
       if (!sourcePath) throw new Error('sing-box binary not found in archive');
@@ -180,7 +192,7 @@ async function downloadSingBoxBinary() {
   }
 }
 
-async function resolveSingBoxBinary() {
+async function resolveSingBoxBinary(signal = null) {
   const override = process.env.MULTIX_SINGBOX_BINARY;
   if (override && isExecutableFile(override)) return { path: override, source: 'override' };
 
@@ -200,9 +212,10 @@ async function resolveSingBoxBinary() {
   } catch { /* ignore */ }
 
   try {
-    const downloaded = await downloadSingBoxBinary();
+    const downloaded = await downloadSingBoxBinary(signal);
     if (downloaded && isExecutableFile(downloaded)) return { path: downloaded, source: 'downloaded' };
   } catch (err) {
+    if (signal && signal.aborted) return { path: null, source: 'cancelled' };
     console.warn('[networkManager] sing-box auto-download failed:', err && err.message ? err.message : 'unknown error');
   }
   return { path: null, source: 'missing' };
@@ -289,6 +302,7 @@ class NetworkManager {
     this._backgroundPromise = null;
     this._testAbort = null;
     this._singBoxCancelToken = 0;
+    this._singBoxAbort = null;
 
     // Keep engine events flowing to the renderer.
     this.torManager.setEmitter(() => this._broadcast());
@@ -467,6 +481,30 @@ class NetworkManager {
       globalCustomProxy: this.globalCustomProxy,
       accountOverrides: this.accountOverrides,
     });
+  }
+
+  /**
+   * Force persisted routing back to Direct on quit/startup. Credentials
+   * (globalCustomProxy, per-account customProxy, Access Key profiles) are
+   * kept intact; only active proxy modes are deactivated so no VPN/Tor
+   * engine is auto-started or reconnected on the next launch.
+   */
+  _resetPersistedNetworkModesToDirect() {
+    let changed = false;
+    if (this.globalMode !== 'direct') changed = true;
+    this.globalMode = 'direct';
+    this.mode = 'direct';
+    for (const overrideValue of Object.values(this.accountOverrides || {})) {
+      if (!overrideValue) continue;
+      if (overrideValue.mode !== 'inherit' && overrideValue.mode !== 'direct') {
+        overrideValue.mode = 'direct';
+        changed = true;
+      }
+    }
+    if (changed) {
+      try { this._persistSettings(); } catch { /* ignore */ }
+    }
+    return changed;
   }
 
   /* ---------------- partitions ---------------- */
@@ -1344,8 +1382,15 @@ class NetworkManager {
     this.singBoxKeyId = keyId;
     this._broadcast({ key: { ...this.getState().key, singBoxStatus: 'starting', singBoxError: null } });
 
-    const binary = await resolveSingBoxBinary();
-    if (cancelToken !== this._singBoxCancelToken) {
+    const downloadController = new AbortController();
+    this._singBoxAbort = downloadController;
+    let binary;
+    try {
+      binary = await resolveSingBoxBinary(downloadController.signal);
+    } finally {
+      if (this._singBoxAbort === downloadController) this._singBoxAbort = null;
+    }
+    if (cancelToken !== this._singBoxCancelToken || downloadController.signal.aborted) {
       this.singBoxStatus = 'stopped';
       return { success: false, reason: 'cancelled' };
     }
@@ -1461,6 +1506,8 @@ class NetworkManager {
 
   _cancelSingBoxStart() {
     this._singBoxCancelToken += 1;
+    try { this._singBoxAbort?.abort(); } catch { /* ignore */ }
+    this._singBoxAbort = null;
   }
 
   async _stopSingBox() {
@@ -1935,7 +1982,17 @@ class NetworkManager {
     if (this._initPromise) return this._initPromise;
     this._initPromise = (async () => {
       this._loadSettings();
+
+      // Startup policy: default to Direct and never auto-resume a persisted
+      // VPN/Tor/Access Key route. This also covers a crash where the previous
+      // session exited without running the quit handlers.
+      this._resetPersistedNetworkModesToDirect();
       this._resetStats();
+
+      // Kill any engine processes left behind by a previous crash before
+      // anything else can bind their loopback SOCKS ports. This runs in the
+      // background init promise, so the window still opens immediately.
+      try { await processRegistry.cleanupOrphans(); } catch { /* best-effort */ }
 
       let notice = null;
       if (!this.isPro()) {
@@ -1945,8 +2002,7 @@ class NetworkManager {
 
       this.mode = this.globalMode;
 
-      // Apply the persisted routing right away (fail-closed when a proxied
-      // mode's engine is not up yet; never silently direct).
+      // Apply Direct routing right away.
       await this.applyToAllPartitions();
       this._broadcast(notice ? { status: 'ready', notice } : { status: 'ready' });
       if (notice) this._sendToWindows('network:pro-downgrade', notice);
@@ -2000,8 +2056,12 @@ class NetworkManager {
   }
 
   async shutdown() {
+    // Persist Direct and trigger every synchronous abort before awaiting, so
+    // even a hard kill mid-shutdown cannot leave a proxy mode saved.
+    this._resetPersistedNetworkModesToDirect();
     this._cancelSingBoxStart();
     try { this._testAbort?.abort(); } catch { /* ignore */ }
+    this._testAbort = null;
     const pending = [];
     try { pending.push(this.torManager.cancel().catch(() => {})); } catch { /* ignore */ }
     try { pending.push(this.warpManager.cancel().catch(() => {})); } catch { /* ignore */ }
@@ -2017,13 +2077,18 @@ class NetworkManager {
   }
 
   killSync() {
+    this._resetPersistedNetworkModesToDirect();
     this._cancelSingBoxStart();
+    try { this._testAbort?.abort(); } catch { /* ignore */ }
+    this._testAbort = null;
     try { killChildSync(this.singBoxChild); } catch { /* ignore */ }
     try { if (this.singBoxChild?.pid) processRegistry.unregisterChild(this.singBoxChild.pid); } catch { /* ignore */ }
     this.singBoxChild = null;
     this.singBoxPort = null;
     this.singBoxKeyId = null;
+    this.singBoxStatus = 'stopped';
     try { this._removeSingBoxConfigSync(); } catch { /* ignore */ }
+    try { this.warpManager.killSync(); } catch { /* ignore */ }
     try { this.torManager.killSync(); } catch { /* ignore */ }
     try { processRegistry.killAllSync(); } catch { /* ignore */ }
   }

@@ -60,8 +60,12 @@ export function isExpiredUser(user) {
 
 export function accountLimit(user) {
   if (!user) return FREE_ACCOUNT_LIMIT;
+  if (isExpiredUser(user)) return FREE_ACCOUNT_LIMIT;
   const max = Number(user.maxAccounts);
-  return Number.isFinite(max) ? max : FREE_ACCOUNT_LIMIT;
+  if (isProUser(user)) {
+    return Number.isFinite(max) && max > 0 ? max : 0;
+  }
+  return Number.isFinite(max) && max > 0 ? max : FREE_ACCOUNT_LIMIT;
 }
 
 export function platformAccountCount(accounts, platform) {
@@ -73,6 +77,51 @@ export function canAddAccount(user, accounts, platform) {
   const max = accountLimit(user);
   if (max === 0) return true;
   return platformAccountCount(accounts, platform) < max;
+}
+
+function accountCreatedAt(account) {
+  const raw = account && account.createdAt;
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : Number.MAX_SAFE_INTEGER;
+  if (typeof raw === 'string' && raw.trim()) {
+    const parsed = Date.parse(raw);
+    return Number.isFinite(parsed) ? parsed : Number.MAX_SAFE_INTEGER;
+  }
+  return Number.MAX_SAFE_INTEGER;
+}
+
+export function getLockedAccountIds(user, accounts) {
+  const locked = new Set();
+  const max = accountLimit(user);
+  if (max === 0) return locked;
+
+  const groups = new Map();
+  for (const account of accounts || []) {
+    if (!account) continue;
+    const platform = normalizePlatform(account.platform);
+    if (!groups.has(platform)) groups.set(platform, []);
+    groups.get(platform).push(account);
+  }
+
+  for (const platformAccounts of groups.values()) {
+    const ordered = [...platformAccounts].sort((a, b) => {
+      const byCreated = accountCreatedAt(a) - accountCreatedAt(b);
+      if (byCreated !== 0) return byCreated;
+      const aId = String(a.accountId || a.id || '');
+      const bId = String(b.accountId || b.id || '');
+      return aId.localeCompare(bId);
+    });
+    ordered.slice(max).forEach((account) => {
+      const id = account.accountId || account.id;
+      if (id) locked.add(String(id));
+    });
+  }
+
+  return locked;
+}
+
+export function isAccountLocked(user, accounts, accountId) {
+  if (!accountId) return false;
+  return getLockedAccountIds(user, accounts).has(String(accountId));
 }
 
 export function daysRemaining(expiresAt) {

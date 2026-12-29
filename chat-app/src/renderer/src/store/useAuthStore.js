@@ -54,26 +54,39 @@ export const useAuthStore = create((set, get) => ({
 
   refreshSubscription: async () => {
     const api = bridge();
-    if (!api || !api.auth || !api.auth.me) return;
+    if (!api || !api.auth || !api.auth.me) {
+      return { success: false, error: 'Desktop bridge unavailable.' };
+    }
 
     try {
       const res = await api.auth.me();
-      if (res && res.success && res.data && res.data.activated) {
+      const data = res && res.data;
+      if (res && res.success && data && data.activated) {
+        const user = data.user || null;
+        const offline = Boolean(data.offline);
         set({
           activated: true,
-          user: res.data.user,
-          offline: Boolean(res.data.offline),
+          user,
+          offline,
           status: 'activated',
         });
-        return;
+        return { success: true, activated: true, user, offline };
       }
-      if (res && (res.offline || res.code === 'NETWORK_ERROR')) {
+      if (
+        res && (
+          res.offline
+          || res.code === 'NETWORK_ERROR'
+          || (data && (data.offline || data.code === 'NETWORK_ERROR'))
+        )
+      ) {
         set({ offline: true });
-        return;
+        return { success: false, offline: true, activated: get().activated };
       }
       get().lock();
+      return { success: false, activated: false };
     } catch (err) {
       console.error('[auth] refreshSubscription failed:', err);
+      return { success: false, error: err && err.message ? err.message : 'Plan refresh failed.' };
     }
   },
 

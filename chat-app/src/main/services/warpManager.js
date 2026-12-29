@@ -27,6 +27,7 @@ const {
   isPortOpen,
   sleep,
   terminateChild,
+  killChildSync,
   waitForPortFree,
 } = require('./processUtils');
 const { probeSocks5Https } = require('./socksProbe');
@@ -1651,16 +1652,46 @@ class WarpManager {
     });
   }
 
-  /** Called during app quit; aborts in-flight work and stops an app-spawned engine. */
+  /** Called during app quit; aborts in-flight work and stops any spawned engine. */
   async shutdown() {
     this._generation += 1;
     try { this._abortController?.abort(); } catch { /* ignore */ }
+    this._abortController = null;
+    this._rotating = false;
     return this.lock.run(async () => {
-      if (!this.initiatedByApp && !this.child) {
-        return { success: true, skipped: true, status: this.status };
+      const busy = this.status === 'connecting' || this.status === 'installing' || this.status === 'error';
+      if (!this.initiatedByApp && !this.child && !busy) {
+        this.status = this._refreshBinary() ? 'disconnected' : 'not_installed';
+        this.progress = 0;
+        this.error = null;
+        this.lastReason = null;
+        this.initiatedByApp = false;
+        this._emit();
+        return { success: true, status: this.status };
       }
       return this._disconnectRaw();
     });
+  }
+
+  /** Synchronous last-resort kill used on will-quit / SIGINT / SIGTERM. */
+  killSync() {
+    this._generation += 1;
+    try { this._abortController?.abort(); } catch { /* ignore */ }
+    this._abortController = null;
+    this._rotating = false;
+    const child = this.child;
+    this.child = null;
+    this._stopping = true;
+    if (child) {
+      try { killChildSync(child); } catch { /* ignore */ }
+      try { if (child.pid) processRegistry.unregisterChild(child.pid); } catch { /* ignore */ }
+    }
+    this.status = this._refreshBinary() ? 'disconnected' : 'not_installed';
+    this.progress = 0;
+    this.error = null;
+    this.lastReason = null;
+    this.initiatedByApp = false;
+    this._stopping = false;
   }
 }
 

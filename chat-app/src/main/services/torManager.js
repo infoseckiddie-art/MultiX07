@@ -364,6 +364,7 @@ class TorManager {
     this._lastExit = null;
     this._cancelToken = 0;
     this._downloadAbort = null;
+    this._probeAbort = null;
   }
 
   /* ---- events ---- */
@@ -401,6 +402,9 @@ class TorManager {
   async cancel() {
     this._cancelToken += 1;
     try { this._downloadAbort?.abort(); } catch { /* ignore */ }
+    try { this._probeAbort?.abort(); } catch { /* ignore */ }
+    this._downloadAbort = null;
+    this._probeAbort = null;
     this.stoppingIntentionally = true;
     await this._stopChild();
     this.child = null;
@@ -418,22 +422,38 @@ class TorManager {
 
   /** Kill synchronously; used on will-quit after async shutdown. */
   killSync() {
+    this._cancelToken += 1;
+    try { this._downloadAbort?.abort(); } catch { /* ignore */ }
+    try { this._probeAbort?.abort(); } catch { /* ignore */ }
+    this._downloadAbort = null;
+    this._probeAbort = null;
+    this.stoppingIntentionally = true;
     const child = this.child || this.process;
     killChildSync(child);
     try { if (child && child.pid) processRegistry.unregisterChild(child.pid); } catch { /* ignore */ }
     this.child = null;
     this.process = null;
+    this.status = 'stopped';
+    this.bootstrapped = 0;
+    this.exitIp = null;
+    this.country = null;
+    this.lastError = null;
+    this.stoppingIntentionally = false;
   }
 
   /* ---- internals ---- */
   async _start() {
     const cancelToken = this._cancelToken;
     if (this.child && this.status === 'running') {
-      const verified = await this._verifyEgress();
+      const verified = await this._verifyEgress(cancelToken);
       if (verified.ok) {
         return { success: true, status: this.status, binary: this.binary };
       }
       console.warn('[Tor] cached process failed egress verification:', verified.error || 'unknown');
+    }
+
+    if (cancelToken !== this._cancelToken) {
+      return { success: false, status: 'stopped', binary: this.binary, error: null };
     }
 
     // Ensure no leftover child before spawning (inside the lock).
@@ -475,8 +495,15 @@ class TorManager {
       }
     }
 
+    if (cancelToken !== this._cancelToken) {
+      return { success: false, status: 'stopped', binary: this.binary, error: null };
+    }
+
     // Dedicated 9150; auto-fallback to a free loopback port if occupied.
     this.torPort = await getAvailablePort(SOCKS_PORT, SOCKS_HOST);
+    if (cancelToken !== this._cancelToken) {
+      return { success: false, status: 'stopped', binary: this.binary, error: null };
+    }
     this.bootstrapped = 0;
     this.exitIp = null;
     this.country = null;
@@ -487,6 +514,10 @@ class TorManager {
     this._emit({ status: 'starting' });
 
     generateTorrc(this.torPort);
+
+    if (cancelToken !== this._cancelToken) {
+      return { success: false, status: 'stopped', binary: this.binary, error: null };
+    }
 
     // Clear a stale Tor data lock from a previous crash (we already
     // serialize, so no other instance of this app owns it).
@@ -618,7 +649,7 @@ class TorManager {
       this._emit({ status: 'starting', torBootstrapped: 100 });
       // 100% bootstrap is necessary but not sufficient: verify real egress
       // through the Tor SocksPort before declaring Connected.
-      const verified = await this._verifyEgress();
+      const verified = await this._verifyEgress(cancelToken);
       if (this.status === 'stopped' || this.stoppingIntentionally) {
         return {
           success: false,
@@ -706,41 +737,51 @@ class TorManager {
     });
   }
 
-  async _verifyEgress() {
+  async _verifyEgress(cancelToken = this._cancelToken) {
     const targets = [
       { targetHost: 'api.ipify.org', path: '/?format=json' },
       { targetHost: 'www.cloudflare.com', path: '/cdn-cgi/trace' },
     ];
+    const controller = new AbortController();
+    this._probeAbort = controller;
+    const isCancelled = () => cancelToken !== this._cancelToken || controller.signal.aborted;
     let lastError = null;
-    for (const target of targets) {
-      try {
-        const result = await probeSocks5Https({
-          proxyHost: SOCKS_HOST,
-          proxyPort: this.torPort,
-          targetHost: target.targetHost,
-          targetPort: 443,
-          path: target.path,
-          timeoutMs: 15000,
-        });
-        if (result.status !== 200) {
-          lastError = `Tor egress probe returned HTTP ${result.status}`;
-          continue;
-        }
-        let ip = null;
+    try {
+      for (const target of targets) {
+        if (isCancelled()) return { ok: false, error: 'Tor egress probe cancelled' };
         try {
-          const data = JSON.parse(result.body);
-          if (data && data.ip) ip = String(data.ip);
-        } catch { /* trace endpoint is not JSON */ }
-        if (!ip) {
-          const match = result.body.match(/(?:^|\n)ip=([^\r\n]+)/);
-          if (match) ip = match[1].trim();
+          const result = await probeSocks5Https({
+            proxyHost: SOCKS_HOST,
+            proxyPort: this.torPort,
+            targetHost: target.targetHost,
+            targetPort: 443,
+            path: target.path,
+            timeoutMs: 15000,
+            signal: controller.signal,
+          });
+          if (result.status !== 200) {
+            lastError = `Tor egress probe returned HTTP ${result.status}`;
+            continue;
+          }
+          let ip = null;
+          try {
+            const data = JSON.parse(result.body);
+            if (data && data.ip) ip = String(data.ip);
+          } catch { /* trace endpoint is not JSON */ }
+          if (!ip) {
+            const match = result.body.match(/(?:^|\n)ip=([^\r\n]+)/);
+            if (match) ip = match[1].trim();
+          }
+          return { ok: true, ip };
+        } catch (err) {
+          if (isCancelled()) return { ok: false, error: 'Tor egress probe cancelled' };
+          lastError = err && err.message ? err.message : 'Tor egress probe failed';
         }
-        return { ok: true, ip };
-      } catch (err) {
-        lastError = err && err.message ? err.message : 'Tor egress probe failed';
       }
+      return { ok: false, error: lastError || 'Tor egress verification failed' };
+    } finally {
+      if (this._probeAbort === controller) this._probeAbort = null;
     }
-    return { ok: false, error: lastError || 'Tor egress verification failed' };
   }
 
   async _stop() {

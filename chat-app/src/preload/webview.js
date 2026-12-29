@@ -2559,7 +2559,9 @@ async function translateAndSend(composer, original, preferredButton) {
         // auto -> outgoingLang: let the provider detect the typed language.
         const result = await callTranslate(originalText, targetLang, 'auto', context);
         const finalTranslation = cleanText(result);
-        if (finalTranslation) {
+        if (!config.enabled) {
+          textToSend = originalText;
+        } else if (finalTranslation) {
           textToSend = finalTranslation;
           translated = true;
           log(`outgoing translated ${originalText.length} chars auto->${targetLang} (${platform})`);
@@ -2568,18 +2570,25 @@ async function translateAndSend(composer, original, preferredButton) {
         }
       } catch (err) {
         // Never block sending on a translation failure; send what was typed.
-        logError('outgoing translation failed', `auto->${targetLang}:`, err && err.message ? err.message : err);
+        if (config.enabled) {
+          logError('outgoing translation failed', `auto->${targetLang}:`, err && err.message ? err.message : err);
+        }
         textToSend = originalText;
         translated = false;
       }
 
       // Replace the editor content cleanly so the app's internal editor state
       // matches what we will send. Only rewrite when we actually have a
-      // translation; on failure/no-change we send what was typed untouched.
-      if (translated && cleanText(textToSend)) {
+      // translation; on failure/no-change/disabled we send what was typed untouched.
+      if (translated && cleanText(textToSend) && config.enabled) {
         await setComposerText(composer, textToSend);
         // Let the app's own editor state settle before triggering send.
         await sleep(platform === 'whatsapp' ? 200 : 140);
+        // The translator may have been switched OFF while we were waiting.
+        if (!config.enabled) {
+          await setComposerText(composer, originalText);
+          textToSend = originalText;
+        }
       }
     }
 
@@ -2928,6 +2937,9 @@ function start() {
 
 function stop() {
   started = false;
+  pendingStart = false;
+  isSendingTranslated = false;
+  isSyntheticSend = false;
   hidePreview();
   clearTimeout(scanTimer);
   scanTimer = null;

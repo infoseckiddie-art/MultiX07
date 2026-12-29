@@ -29,6 +29,7 @@ export default function AccountCard({
   onOutgoingChange,
   onIncomingChange,
   isPro = false,
+  locked = false,
 }) {
   const translatorDefaults = useUiStore((state) => state.translatorDefaults);
   const openModal = useUiStore((state) => state.openModal);
@@ -56,8 +57,7 @@ export default function AccountCard({
     incomingLanguage: translatorDefaults.incomingLanguage,
   };
   const showsTranslator = Boolean(p && p.translatable);
-  const isWhatsApp = platform === 'whatsapp';
-  const translatorEnabled = isWhatsApp ? true : Boolean(settings.enabled);
+  const translatorEnabled = Boolean(settings.enabled);
   const statusTone = status === 'ready' ? 'success' : status === 'loading' ? 'warning' : status === 'error' ? 'danger' : 'muted';
 
   const override = accountOverrides?.[account.accountId] || account.network || null;
@@ -180,25 +180,38 @@ export default function AccountCard({
   return (
     <div
       role="group"
-      aria-label={`${account.accountName} account`}
+      aria-label={`${account.accountName} account${locked ? ' (Pro required)' : ''}`}
       onClick={select}
       className={cn(
         'group relative min-w-0 cursor-pointer overflow-hidden rounded-lg border transition-all duration-150 ease-standard',
-        active
-          ? 'border-accent/40 bg-accent-soft shadow-card'
-          : 'border-line bg-surface hover:border-line-strong hover:bg-subtle/40'
+        locked
+          ? (active
+            ? 'border-warning/50 bg-warning/10 shadow-card'
+            : 'border-warning/30 bg-warning/[0.03] hover:border-warning/50 hover:bg-warning/[0.06]')
+          : (active
+            ? 'border-accent/40 bg-accent-soft shadow-card'
+            : 'border-line bg-surface hover:border-line-strong hover:bg-subtle/40')
       )}
     >
-      {active ? <span className="absolute inset-y-2 left-0 w-[3px] rounded-r-full bg-accent" aria-hidden="true" /> : null}
+      {active ? <span className={cn('absolute inset-y-2 left-0 w-[3px] rounded-r-full', locked ? 'bg-warning' : 'bg-accent')} aria-hidden="true" /> : null}
 
       <div className="flex items-start gap-2 px-2.5 pb-1.5 pt-2.5">
-        <span className="mt-0.5 flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md bg-subtle">
-          <PlatformIcon platform={platform} size={14} className="h-3.5 w-3.5" aria-hidden="true" />
+        <span className={cn('relative mt-0.5 flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md', locked ? 'bg-warning/10' : 'bg-subtle')}>
+          <PlatformIcon platform={platform} size={14} className={cn('h-3.5 w-3.5', locked && 'opacity-45')} aria-hidden="true" />
+          {locked ? (
+            <span className="absolute -bottom-1 -right-1 flex h-3.5 w-3.5 items-center justify-center rounded-full border border-warning/40 bg-surface text-warning-strong">
+              <Crown className="h-2 w-2" aria-hidden="true" />
+            </span>
+          ) : null}
         </span>
 
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <StatusDot tone={statusTone} pulse={status === 'loading'} label={status === 'ready' ? 'Ready' : status === 'loading' ? 'Loading' : status === 'error' ? 'Unavailable' : 'Idle'} />
+            {locked ? (
+              <Crown className="h-3 w-3 flex-shrink-0 text-warning-strong" aria-label="Pro required" />
+            ) : (
+              <StatusDot tone={statusTone} pulse={status === 'loading'} label={status === 'ready' ? 'Ready' : status === 'loading' ? 'Loading' : status === 'error' ? 'Unavailable' : 'Idle'} />
+            )}
             <button
               type="button"
               onClick={(event) => { event.stopPropagation(); select(); }}
@@ -207,29 +220,39 @@ export default function AccountCard({
             >
               {account.accountName}
             </button>
-            {unread > 0 ? (
+            {!locked && unread > 0 ? (
               <span className="inline-flex h-4 min-w-[16px] flex-shrink-0 items-center justify-center rounded-full bg-accent px-1 text-[9px] font-bold leading-none tabular-nums text-white" aria-label={`${unread} unread`}>
                 {unread > 99 ? '99+' : unread}
               </span>
             ) : null}
-            <button
-              type="button"
-              onClick={(event) => { event.stopPropagation(); setNetOpen((open) => !open); }}
-              onMouseDown={(event) => event.stopPropagation()}
-              title={`Per-account network route: ${routeLabel}${routeStateLabel}`}
-              aria-label={`Network route: ${routeLabel}${routeStateLabel}. Click to change.`}
-              aria-expanded={netOpen}
-              className="mx-focus-ring inline-flex flex-shrink-0 items-center gap-0.5 rounded-md"
-            >
-              <Badge variant={routeTone} size="xs">
-                <Globe2 className="h-2.5 w-2.5" aria-hidden="true" />
-                {routeLabel}
-                <ChevronDown className="h-2.5 w-2.5" aria-hidden="true" />
-              </Badge>
-            </button>
+            {locked ? (
+              <Badge variant="warning" size="xs" icon={Crown} className="flex-shrink-0">Pro Required</Badge>
+            ) : (
+              <button
+                type="button"
+                onClick={(event) => { event.stopPropagation(); setNetOpen((open) => !open); }}
+                onMouseDown={(event) => event.stopPropagation()}
+                title={`Per-account network route: ${routeLabel}${routeStateLabel}`}
+                aria-label={`Network route: ${routeLabel}${routeStateLabel}. Click to change.`}
+                aria-expanded={netOpen}
+                className="mx-focus-ring inline-flex flex-shrink-0 items-center gap-0.5 rounded-md"
+              >
+                <Badge variant={routeTone} size="xs">
+                  <Globe2 className="h-2.5 w-2.5" aria-hidden="true" />
+                  {routeLabel}
+                  <ChevronDown className="h-2.5 w-2.5" aria-hidden="true" />
+                </Badge>
+              </button>
+            )}
           </div>
+          {locked ? (
+            <p className="mt-0.5 flex items-center gap-1 pl-3.5 text-[10px] font-medium leading-4 text-warning-strong">
+              <Crown className="h-2.5 w-2.5 flex-shrink-0" aria-hidden="true" />
+              Pro expired · Session saved
+            </p>
+          ) : null}
           {account.note && !noteFocused ? (
-            <p className="mt-0.5 truncate pl-3.5 text-[10px] leading-4 text-ink-muted">{account.note}</p>
+            <p className={cn('mt-0.5 truncate text-[10px] leading-4 text-ink-muted', !locked && 'pl-3.5')}>{account.note}</p>
           ) : null}
         </div>
 
@@ -273,7 +296,7 @@ export default function AccountCard({
             ].map((option) => {
               const Icon = option.icon;
               const selected = accountMode === option.value;
-              const locked = option.pro && !isPro;
+              const optionLocked = option.pro && !isPro;
               return (
                 <button
                   key={option.value}
@@ -287,7 +310,7 @@ export default function AccountCard({
                 >
                   <Icon className="h-3 w-3 flex-shrink-0" aria-hidden="true" />
                   <span className="min-w-0 flex-1 truncate">{option.label}</span>
-                  {locked ? <Lock className="h-2.5 w-2.5 flex-shrink-0 text-ink-muted" aria-hidden="true" /> : null}
+                  {optionLocked ? <Lock className="h-2.5 w-2.5 flex-shrink-0 text-ink-muted" aria-hidden="true" /> : null}
                   {netBusy === option.value ? <span className="text-[9px] text-ink-muted">…</span> : null}
                 </button>
               );
@@ -300,26 +323,19 @@ export default function AccountCard({
       {showsTranslator ? (
         <div className="mx-2.5 mb-2 min-w-0 rounded-md border border-line bg-panel/80 px-1.5 py-1.5" onClick={(event) => event.stopPropagation()}>
           <div className="flex min-w-0 items-center gap-1">
-            {isWhatsApp ? (
-              <span className="inline-flex h-5 flex-shrink-0 items-center gap-1 rounded-full border border-success/25 bg-success/10 px-1.5 text-[9px] font-bold text-success-strong">
-                <span className="h-1 w-1 rounded-full bg-success" aria-hidden="true" />
-                ON
-              </span>
-            ) : (
-              <button
-                type="button"
-                onClick={() => onTranslatorChange?.(!settings.enabled)}
-                aria-pressed={translatorEnabled}
-                aria-label={translatorEnabled ? 'Turn translator off' : 'Turn translator on'}
-                className={cn(
-                  'mx-focus-ring inline-flex h-5 flex-shrink-0 items-center gap-1 rounded-full border px-1.5 text-[9px] font-bold transition-colors duration-150 ease-standard',
-                  translatorEnabled ? 'border-success/25 bg-success/10 text-success-strong' : 'border-line bg-subtle text-ink-muted hover:text-ink'
-                )}
-              >
-                <span className={cn('h-1 w-1 rounded-full', translatorEnabled ? 'bg-success' : 'bg-ink-muted')} aria-hidden="true" />
-                {translatorEnabled ? 'ON' : 'OFF'}
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => onTranslatorChange?.(!translatorEnabled)}
+              aria-pressed={translatorEnabled}
+              aria-label={translatorEnabled ? 'Turn translator off' : 'Turn translator on'}
+              className={cn(
+                'mx-focus-ring inline-flex h-5 flex-shrink-0 items-center gap-1 rounded-full border px-1.5 text-[9px] font-bold transition-colors duration-150 ease-standard',
+                translatorEnabled ? 'border-success/25 bg-success/10 text-success-strong' : 'border-line bg-subtle text-ink-muted hover:text-ink'
+              )}
+            >
+              <span className={cn('h-1 w-1 rounded-full', translatorEnabled ? 'bg-success' : 'bg-ink-muted')} aria-hidden="true" />
+              {translatorEnabled ? 'ON' : 'OFF'}
+            </button>
             <LanguageDropdown
               value={settings.outgoingLanguage}
               onChange={(value) => onOutgoingChange?.(value)}
